@@ -9,7 +9,7 @@
  */
 
 import path from 'node:path';
-import { shapeIndex, bindGaps } from './lib-shapes.mjs';
+import { shapeIndex, bindGaps, parseMarks } from './lib-shapes.mjs';
 import { exists, readText, dirsOf } from './lib/fs.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
@@ -216,9 +216,7 @@ const md = await readText(mdPath);
   const apiInFile = new Set();
   for (const f of ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd']) {
     const src = (await readText(path.join(DIR, f))) || '';
-    for (const m of src.matchAll(/%%\s*@bind\s+[\w.:-]+\s+(.+)$/gm)) {
-      const attrs = {};
-      for (const kv of m[1].matchAll(/(api|table|stack|func|none)\s*=\s*"([^"]*)"/g)) attrs[kv[1]] = kv[2];
+    for (const { attrs } of parseMarks(src).records) {
       if (!attrs.func) continue;
       const [name, loc] = attrs.func.split(' @ ').map((x) => (x || '').trim());
       if (!name || !loc) { funcGhost.push(`${attrs.func}（格式应为 函数名 @ 文件:行）`); continue; }
@@ -243,10 +241,8 @@ const md = await readText(mdPath);
   const bindApis = new Set();
   for (const f of ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd']) {
     const src = (await readText(path.join(DIR, f))) || '';
-    for (const m of src.matchAll(/%%\s*@bind\s+[\w.:-]+\s+(.+)$/gm)) {
-      for (const kv of m[1].matchAll(/(\w+)\s*=\s*"([^"]*)"/g)) {
-        if (kv[1] === 'api' && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//i.test(kv[2].trim())) bindApis.add(kv[2].trim());
-      }
+    for (const { attrs } of parseMarks(src).records) {
+      if (attrs.api && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//i.test(attrs.api.trim())) bindApis.add(attrs.api.trim());
     }
   }
   if (bindApis.size) {

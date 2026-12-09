@@ -90,13 +90,19 @@ export function diagramKind(src) {
  */
 export function parseMarks(src) {
   const binds = new Map();
+  // 逐行原样保留每条 @bind（含同 id 多行的行内分组），供 validate 反幻觉核验直接消费
+  const records = [];
   for (const m of String(src || '').matchAll(/%%\s*@bind\s+([\w.:-]+)\s+(.+)$/gm)) {
     const id = m[1];
+    const attrs = {};
     const kv = binds.get(id) || { api: [], table: [], stack: [], func: [], none: [] };
     for (const p of m[2].matchAll(/(api|table|stack|func|none)\s*=\s*"([^"]*)"/g)) {
       const v = p[2].trim();
-      if (v && kv[p[1]]) kv[p[1]].push(v);
+      if (!v) continue;
+      attrs[p[1]] = v;
+      if (kv[p[1]]) kv[p[1]].push(v);
     }
+    records.push({ id, attrs });
     binds.set(id, kv);
   }
   const notes = new Map();
@@ -107,7 +113,7 @@ export function parseMarks(src) {
     if (notes.has(id)) duplicateNotes.push({ id, first: notes.get(id), second: text });
     else notes.set(id, text);
   }
-  return { binds, notes, duplicateNotes };
+  return { binds, notes, duplicateNotes, records };
 }
 
 /** 返回 Map<id, {label, note, binds:{api:[],table:[],stack:[],func:[],none:[]}}> */
