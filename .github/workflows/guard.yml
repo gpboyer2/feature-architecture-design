@@ -1,47 +1,41 @@
 name: PR Guard
 
-# 只对 PR 生效：
-#  1) 校验 PR 标题（squash 合入时即最终 commit 消息）；
-#  2) 外部贡献只允许改 plugins/、examples/、docs/（白名单），越界直接拦。
-# 机器人（如 release-please）不受白名单约束。
+# 合并前硬门禁（对所有 PR，包括 owner 合并外部 PR）：
+#  - 版本号被改 → 拦
+#  - 删除文件（功能降级）→ 拦，除非 label: allow-deletions
+#  - 产物数量缩水 → 拦
+#  - PR 标题不合规 → 拦
+#  - 外部贡献越界改核心 → 拦
+# 并把「变更影响摘要」自动贴到 PR，合并前一眼可见。
 on:
   pull_request:
     branches: ["main", "dev"]
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
 
 jobs:
   pr-guard:
     runs-on: ubuntu-latest
     steps:
-      - name: 校验 PR 标题（Conventional Commits）
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          echo "PR 标题：$PR_TITLE"
-          printf '%s' "$PR_TITLE" | grep -Eq '^(feat|fix|refactor|docs|chore|test|perf|build|ci|style)(\([^)]+\))?: .+' \
-            || { echo "::error::PR 标题须为 Conventional Commits：type(scope): 摘要，例如 feat(plugin): 新增某扩展"; exit 1; }
-
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 外部贡献仅允许插件/示例/文档路径（白名单）
-        if: ${{ github.event.pull_request.user.login != github.repository_owner && github.event.pull_request.user.type != 'Bot' && !contains(github.event.pull_request.head.ref, 'release-please') }}
+      - name: 硬门禁
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -uo pipefail
-          git fetch --no-tags origin "$BASE_REF"
-          changed="$(git diff --name-only "origin/$BASE_REF"...HEAD || true)"
-          echo "本 PR 改动文件："; printf '%s\n' "$changed"
-          bad="$(printf '%s\n' "$changed" | grep -vE '^(plugins/|examples/|docs/)' | grep -v '^$' || true)"
-          if [ -n "$bad" ]; then
-            echo "::error::外部贡献只允许修改 plugins/、examples/、docs/ 下的内容；以下越界："
-            printf '%s\n' "$bad"
-            echo "核心流程 / 产物清单 / 版本号 / CI 由维护者维护；需要改动请先开 issue。"
-            exit 1
-          fi
-          echo "✔ 改动全部在允许目录内，放行。"
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          ACTOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: node scripts/ci/guard.mjs
+
+      - name: 把变更影响摘要贴到 PR
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --body-file /tmp/pr-guard-summary.md || true
