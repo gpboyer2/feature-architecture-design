@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto';
 import { graphModel, parseMarks } from './lib-shapes.mjs';
 import { readJSON, isFile, dirsOf } from './lib/fs.mjs';
 import { human } from './lib/time.mjs';
+import { parseArgs } from './lib/cli.mjs';
 
 /** 跨平台打开浏览器：macOS / Linux(xdg-open) / Windows(start)，失败不抛未捕获异常 */
 function openBrowser(url) {
@@ -53,20 +54,20 @@ const CLASS_IDS = new Set(CLASSES.map((c) => c.id));
 /** 列目录时永远跳过的名字：依赖目录与证据包都不算产物根/子功能 */
 const SKIP_DIRS = ['node_modules', 'evidence'];
 
-function parseArgs(argv) {
-  const out = { dirs: [], port: null, host: '0.0.0.0', open: false, force: false, killOld: false, ephemeral: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--dir') out.dirs.push(argv[++i]);
-    else if (a === '--roots') out.dirs.push(...String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean));
-    else if (a === '--port') out.port = Number(argv[++i]);
-    else if (a === '--host') out.host = argv[++i];
-    else if (a === '--open') out.open = true;
-    else if (a === '--force') out.force = true;
-    else if (a === '--kill-old') out.killOld = true;
-    else if (a === '--ephemeral') out.ephemeral = true;
-    else if (a === '--help' || a === '-h') {
-      console.log(`node serve.mjs --dir <产物根目录> [--dir <另一个根> ...] [选项]
+const args = parseArgs(process.argv.slice(2), {
+  defaults: { dirs: [], port: null, host: '0.0.0.0', open: false, force: false, killOld: false, ephemeral: false, noAdopt: false },
+  options: {
+    '--dir': { key: 'dirs', type: 'string', repeat: true },
+    '--roots': { key: 'dirs', type: 'string', repeat: true, split: ',' },
+    '--port': { key: 'port', type: 'number' },
+    '--host': { key: 'host', type: 'string' },
+    '--open': { key: 'open', type: 'flag' },
+    '--force': { key: 'force', type: 'flag' },
+    '--kill-old': { key: 'killOld', type: 'flag' },
+    '--ephemeral': { key: 'ephemeral', type: 'flag' },
+    '--no-adopt': { key: 'noAdopt', type: 'flag' },
+  },
+  help: { flags: ['--help', '-h'], text: `node serve.mjs --dir <产物根目录> [--dir <另一个根> ...] [选项]
 
   一个进程、一个端口就能挂多个产物根，索引页把它们全列出来。
 
@@ -79,16 +80,10 @@ function parseArgs(argv) {
   --force        忽略已在运行的实例，强制新起一个
   --kill-old     先关掉同目录的旧实例，再接管它的端口
   --ephemeral    不读写端口记录（临时/自检场景）
-  --no-adopt     不自动带上以前记录过的其它产物根`);
-      process.exit(0);
-    } else if (a === '--no-adopt') out.noAdopt = true;
-  }
-  out.dirs = out.dirs.map((d) => path.resolve(d));
-  if (!out.dirs.length) out.dirs.push(process.cwd());
-  return out;
-}
-
-const args = parseArgs(process.argv.slice(2));
+  --no-adopt     不自动带上以前记录过的其它产物根` },
+});
+args.dirs = args.dirs.map((d) => path.resolve(d));
+if (!args.dirs.length) args.dirs.push(process.cwd());
 const ROOT = args.dirs[0];
 
 const rootKeyOf = (dir) => createHash('sha1').update(dir).digest('hex').slice(0, 8);

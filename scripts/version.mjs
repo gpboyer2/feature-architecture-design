@@ -13,23 +13,20 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stamp, human } from './lib/time.mjs';
-
-function parseArgs(argv) {
-  const out = { dir: '', note: '', set: '', show: false, list: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--dir') out.dir = argv[++i];
-    else if (a === '--note') out.note = argv[++i];
-    else if (a === '--set') out.set = argv[++i];
-    else if (a === '--show') out.show = true;
-    else if (a === '--list') out.list = true;
-  }
-  return out;
-}
+import { parseArgs } from './lib/cli.mjs';
 
 export { stamp, human };
 
-const args = parseArgs(process.argv.slice(2));
+const args = parseArgs(process.argv.slice(2), {
+  defaults: { dir: '', note: '', set: '', show: false, list: false },
+  options: {
+    '--dir': { key: 'dir', type: 'string' },
+    '--note': { key: 'note', type: 'string' },
+    '--set': { key: 'set', type: 'string' },
+    '--show': { key: 'show', type: 'flag' },
+    '--list': { key: 'list', type: 'flag' },
+  },
+});
 if (!args.dir) {
   console.error('缺少 --dir。示例：node version.mjs --dir docs/spec-arch/unit-test --show');
   process.exit(1);

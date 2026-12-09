@@ -13,20 +13,17 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parseArgs } from './lib/cli.mjs';
 
-function parseArgs(argv) {
-  const out = { root: '.', out: '', maxFiles: 4000, maxBytes: 2000000 };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--root') out.root = argv[++i];
-    else if (a === '--out') out.out = argv[++i];
-    else if (a === '--max-files') out.maxFiles = Number(argv[++i]);
-    else if (a === '--max-bytes') out.maxBytes = Number(argv[++i]);
-  }
-  return out;
-}
-
-const args = parseArgs(process.argv.slice(2));
+const args = parseArgs(process.argv.slice(2), {
+  defaults: { root: '.', out: '', maxFiles: 4000, maxBytes: 2000000 },
+  options: {
+    '--root': { key: 'root', type: 'string' },
+    '--out': { key: 'out', type: 'string' },
+    '--max-files': { key: 'maxFiles', type: 'number' },
+    '--max-bytes': { key: 'maxBytes', type: 'number' },
+  },
+});
 if (!args.out) {
   console.error('缺少 --out。示例：node extract.mjs --root . --out docs/spec-arch/user-login');
   process.exit(1);

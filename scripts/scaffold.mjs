@@ -18,26 +18,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { exists } from './lib/fs.mjs';
 import { stamp } from './lib/time.mjs';
-
-function parseArgs(argv) {
-  const out = { dir: 'docs/spec-arch', slug: '', title: '', mode: 'forward', kind: '', parent: '', force: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--dir') out.dir = argv[++i];
-    else if (a === '--slug') out.slug = argv[++i];
-    else if (a === '--title') out.title = argv[++i];
-    else if (a === '--mode') out.mode = argv[++i];
-    else if (a === '--kind') out.kind = argv[++i];
-    else if (a === '--parent') out.parent = argv[++i];
-    else if (a === '--force') out.force = true;
-    else if (a === '--help' || a === '-h') {
-      console.log(`用法：
-  node scaffold.mjs --dir <产物根> --slug <slug> --title "<标题>" [--mode forward|reverse|both|product] [--parent <产品slug>] [--kind feature|product] [--force]`);
-      process.exit(0);
-    }
-  }
-  return out;
-}
+import { parseArgs } from './lib/cli.mjs';
 
 const normSlug = (s) =>
   String(s || '')
@@ -45,7 +26,20 @@ const normSlug = (s) =>
     .replace(/[^\w\u4e00-\u9fa5-]+/g, '-')
     .replace(/^-+|-+$/g, '');
 
-const args = parseArgs(process.argv.slice(2));
+const args = parseArgs(process.argv.slice(2), {
+  defaults: { dir: 'docs/spec-arch', slug: '', title: '', mode: 'forward', kind: '', parent: '', force: false },
+  options: {
+    '--dir': { key: 'dir', type: 'string' },
+    '--slug': { key: 'slug', type: 'string' },
+    '--title': { key: 'title', type: 'string' },
+    '--mode': { key: 'mode', type: 'string' },
+    '--kind': { key: 'kind', type: 'string' },
+    '--parent': { key: 'parent', type: 'string' },
+    '--force': { key: 'force', type: 'flag' },
+  },
+  help: { flags: ['--help', '-h'], text: `用法：
+  node scaffold.mjs --dir <产物根> --slug <slug> --title "<标题>" [--mode forward|reverse|both|product] [--parent <产品slug>] [--kind feature|product] [--force]` },
+});
 
 if (!args.slug) {
   console.error('缺少 --slug。示例：node scaffold.mjs --dir docs/spec-arch --slug order-pay --title "订单支付" --mode forward');

@@ -11,18 +11,16 @@
 import path from 'node:path';
 import { shapeIndex, bindGaps } from './lib-shapes.mjs';
 import { exists, readText, dirsOf } from './lib/fs.mjs';
+import { parseArgs } from './lib/cli.mjs';
 
-function parseArgs(argv) {
-  const out = { dir: '', root: '', strict: false };
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--dir') out.dir = argv[++i];
-    if (argv[i] === '--root') out.root = argv[++i];
-    if (argv[i] === '--strict') out.strict = true;
-  }
-  return out;
-}
-
-const args = parseArgs(process.argv.slice(2));
+const args = parseArgs(process.argv.slice(2), {
+  defaults: { dir: '', root: '', strict: false },
+  options: {
+    '--dir': { key: 'dir', type: 'string' },
+    '--root': { key: 'root', type: 'string' },
+    '--strict': { key: 'strict', type: 'flag' },
+  },
+});
 if (!args.dir) {
   console.error('缺少 --dir。示例：node validate.mjs --dir docs/spec-arch/order-pay');
   process.exit(1);
