@@ -7,7 +7,7 @@
  *
  * 路由：
  *   /                                          产物索引（产品 → 功能）
- *   /?class=program-flowchart&feature=<rel>                   该节点全量（四件套一页）
+ *   /?class=program-flowchart&feature=<rel>                   该节点全量（五件套一页）
  *   /?class=program-flowchart&feature=<rel>
  *   /?class=state-transition-diagram&feature=<rel>
  *   /?class=architecture&feature=<rel>
@@ -48,6 +48,7 @@ const CLASSES = [
   { id: 'program-flowchart', label: '程序流程图', file: 'program-flowchart.mmd', kind: 'diagram' },
   { id: 'state-transition-diagram', label: '状态流转图', file: 'state-transition.mmd', kind: 'diagram' },
   { id: 'user-flow', label: '用户交互流转图', file: 'user-flow.mmd', kind: 'diagram' },
+  { id: 'tech-pipeline', label: '技术实现链路图', file: 'tech-pipeline.mmd', kind: 'diagram' },
   { id: 'architecture', label: '技术架构设计', file: 'architecture.md', kind: 'doc' },
 ];
 const CLASS_IDS = new Set(CLASSES.map((c) => c.id));
@@ -1394,8 +1395,8 @@ const server = http.createServer(async (req, res) => {
       ACTIVE_ROOT = rootDir;
       ACTIVE_QS = rootDir === ROOT ? '' : `&root=${wantRoot}`;
 
-      // 旧链接兼容：全览与已下线的「技术实现链路图」都跳到程序流程图，别让外部引用失效
-      if (cls === 'all' || cls === 'tech-pipeline') {
+      // 旧链接兼容：全览（?class=all）跳到程序流程图，别让外部引用失效
+      if (cls === 'all') {
         const rel = resolveRel(slug, parent);
         return redirect(res, `/?class=program-flowchart${rel ? `&feature=${encodeURIComponent(rel)}${ACTIVE_QS}` : ''}`);
       }

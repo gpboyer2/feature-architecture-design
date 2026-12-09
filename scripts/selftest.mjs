@@ -603,15 +603,12 @@ async function main() {
     /\.drawer\{[^}]*position:fixed/.test(flow.html) && /\.drawer\{[^}]*translateX/.test(flow.html),
     '默认移出视口，静态模式不影响截图'
   );
-  check('没有全览 tab', !flow.html.includes('全览') && (flow.html.match(/class="tab [^"]*"/g) || []).length === 4, '只有四类产物');
+  check('没有全览 tab', !flow.html.includes('全览') && (flow.html.match(/class="tab [^"]*"/g) || []).length === 5, '只有五类产物');
 
   const legacy = await fetch(`${base}/?class=all&feature=shop`, { redirect: 'manual' });
   check('旧 all 链接自动跳转', legacy.status === 302 && String(legacy.headers.get('location')).includes('program-flowchart'), `status=${legacy.status}`);
 
-  const legacyTech = await fetch(`${base}/?class=tech-pipeline&feature=shop`, { redirect: 'manual' });
-  check('旧 tech-pipeline 链接自动跳转', legacyTech.status === 302 && String(legacyTech.headers.get('location')).includes('program-flowchart'), `status=${legacyTech.status}`);
-
-  // 主线能力回归：合并四件套时，main 上已有的功能不能被整段覆盖
+  // 主线能力回归：合入新产物模型时，main 上已有的功能不能被整段覆盖
   const focus = await get('/?class=program-flowchart&feature=shop&focus=1');
   check(
     '单页打开能力',
@@ -633,12 +630,13 @@ async function main() {
     startLog.includes('局域网') && /http:\/\/(?:\d{1,3}\.){3}\d{1,3}:/.test(startLog),
     '起服务把链接发给同事的用法还在'
   );
-  const classes = ['program-flowchart', 'state-transition-diagram', 'architecture', 'user-flow'];
+  const classes = ['program-flowchart', 'state-transition-diagram', 'architecture', 'user-flow', 'tech-pipeline'];
   const idMap = {
     'program-flowchart': 'mmd-program-flowchart',
     'state-transition-diagram': 'mmd-state-transition-diagram',
     architecture: 'md-architecture',
     'user-flow': 'mmd-user-flow',
+    'tech-pipeline': 'mmd-tech-pipeline',
   };
   for (const cls of classes) {
     const r = await get(`/?class=${cls}&feature=shop`);

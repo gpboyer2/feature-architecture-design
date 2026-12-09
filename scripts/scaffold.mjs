@@ -107,6 +107,7 @@ const spec = {
     'program-flowchart': 'program-flowchart.mmd',
     'state-transition-diagram': 'state-transition.mmd',
     'user-flow': 'user-flow.mmd',
+    'tech-pipeline': 'tech-pipeline.mmd',
     architecture: 'architecture.md',
   },
   notApplicable: {},
@@ -123,7 +124,7 @@ console.log(`  spec.json：${specPath}`);
 console.log(`  粒度：${kind}${parent ? `（归属 ${parent}）` : ''} · 方向：${mode} · 版本：${version}`);
 console.log(
   kind === 'product'
-    ? '  下一步：先写功能清单，再画 program-flowchart / state-transition / user-flow / architecture'
-    : '  下一步：写 program-flowchart.mmd / state-transition.mmd / architecture.md（界面类再写 user-flow.mmd）'
+    ? '  下一步：先写功能清单，再画 program-flowchart / state-transition / user-flow / tech-pipeline / architecture'
+    : '  下一步：写 program-flowchart.mmd / state-transition.mmd / tech-pipeline.mmd / architecture.md（界面类再写 user-flow.mmd）'
 );
 console.log(dir);
