@@ -1,6 +1,6 @@
 {
   "name": "feature-architecture-design",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Agent skill: turn a feature or a product into five artifacts — program flowchart, state machine, user interaction flow, tech pipeline, architecture doc — forward from a description, or reverse from code and tests.",
   "type": "module",
   "license": "MIT",
