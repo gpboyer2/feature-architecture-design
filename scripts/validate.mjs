@@ -8,9 +8,9 @@
  * 退出码：0 = 通过（可能有警告）；1 = 有硬伤
  */
 
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { shapeIndex, bindGaps } from './lib-shapes.mjs';
+import { exists, readText, dirsOf } from './lib/fs.mjs';
 
 function parseArgs(argv) {
   const out = { dir: '', root: '', strict: false };
@@ -41,33 +41,9 @@ const ok = (n, m = '') => add('PASS', n, m);
 const warn = (n, m) => add('WARN', n, m);
 const fail = (n, m) => add('FAIL', n, m);
 
-async function read(p) {
-  try {
-    return await fs.readFile(p, 'utf8');
-  } catch {
-    return null;
-  }
-}
-async function exists(p) {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function dirsOf(p) {
-  try {
-    const es = await fs.readdir(p, { withFileTypes: true });
-    return es.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
-  } catch {
-    return [];
-  }
-}
-
 // 1. manifest
 let spec = {};
-const specRaw = await read(path.join(DIR, 'spec.json'));
+const specRaw = await readText(path.join(DIR, 'spec.json'));
 if (!specRaw) {
   fail('spec.json', '缺失');
 } else {
@@ -113,7 +89,7 @@ for (const d of diagrams) {
     }
     continue;
   }
-  const src = (await read(p)) || '';
+  const src = (await readText(p)) || '';
   const body = src.replace(/^\s*%%\{[\s\S]*?\}%%\s*$/gm, '').trim();
   if (!body) {
     fail(d.label, '文件为空');
@@ -150,7 +126,7 @@ for (const d of diagrams) {
 
 // 3. 架构文档
 const mdPath = path.join(DIR, 'architecture.md');
-const md = await read(mdPath);
+const md = await readText(mdPath);
 
 // 0. 形状绑定与说明门禁：图里每一个形状都必须交代清楚它背后是什么、自己在流程里做什么
 //    @bind 在反推里是硬性要求；@note 是抽屉解释的来源，所有产物都应有，缺了先警告再交付前补齐。
@@ -166,7 +142,7 @@ const md = await read(mdPath);
   const conflicts = [];
   const duplicateAliases = [];
   for (const f of DIAGRAMS) {
-    const src = await read(path.join(DIR, f));
+    const src = await readText(path.join(DIR, f));
     if (!src) continue;
     const idx = shapeIndex(src);
     const tag = f.replace('.mmd', '');
@@ -220,7 +196,7 @@ const md = await read(mdPath);
 {
   // 证据包里的 root 就是源码根，用它把仓库相对路径解析成真实文件
   let ROOT = args.root ? path.resolve(args.root) : '';
-  const evidRaw = await read(path.join(DIR, 'evidence', 'evidence.json'));
+  const evidRaw = await readText(path.join(DIR, 'evidence', 'evidence.json'));
   let evid = null;
   try { evid = evidRaw ? JSON.parse(evidRaw) : null; } catch {}
   if (!ROOT && evid?.root) ROOT = path.resolve(evid.root);
@@ -230,8 +206,8 @@ const md = await read(mdPath);
   const readSrc = async (rel) => {
     if (!ROOT) return null;
     if (fileCache.has(rel)) return fileCache.get(rel);
-    let v = await read(path.resolve(ROOT, rel));
-    if (v == null) v = await read(path.resolve(process.cwd(), rel));
+    let v = await readText(path.resolve(ROOT, rel));
+    if (v == null) v = await readText(path.resolve(process.cwd(), rel));
     fileCache.set(rel, v);
     return v;
   };
@@ -241,7 +217,7 @@ const md = await read(mdPath);
   const funcNoFile = [];
   const apiInFile = new Set();
   for (const f of ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd']) {
-    const src = (await read(path.join(DIR, f))) || '';
+    const src = (await readText(path.join(DIR, f))) || '';
     for (const m of src.matchAll(/%%\s*@bind\s+[\w.:-]+\s+(.+)$/gm)) {
       const attrs = {};
       for (const kv of m[1].matchAll(/(api|table|stack|func|none)\s*=\s*"([^"]*)"/g)) attrs[kv[1]] = kv[2];
@@ -268,7 +244,7 @@ const md = await read(mdPath);
   // 接口：证据包路由 → 架构文档 → 该形状自己的函数所在文件，三处任一命中即可
   const bindApis = new Set();
   for (const f of ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd']) {
-    const src = (await read(path.join(DIR, f))) || '';
+    const src = (await readText(path.join(DIR, f))) || '';
     for (const m of src.matchAll(/%%\s*@bind\s+[\w.:-]+\s+(.+)$/gm)) {
       for (const kv of m[1].matchAll(/(\w+)\s*=\s*"([^"]*)"/g)) {
         if (kv[1] === 'api' && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//i.test(kv[2].trim())) bindApis.add(kv[2].trim());
@@ -277,7 +253,7 @@ const md = await read(mdPath);
   }
   if (bindApis.size) {
     let routes = [];
-    const evid = await read(path.join(DIR, 'evidence', 'evidence.json'));
+    const evid = await readText(path.join(DIR, 'evidence', 'evidence.json'));
     if (evid) {
       try {
         routes = (JSON.parse(evid).routes || []).map((r) => `${r.method} ${r.path}`);
@@ -328,7 +304,7 @@ if (kind === 'product') {
     ok('功能下钻', `${kids.length} 个功能：${kids.join('、')}`);
     const orphans = [];
     for (const k of kids) {
-      const childSpec = await read(path.join(DIR, 'features', k, 'spec.json'));
+      const childSpec = await readText(path.join(DIR, 'features', k, 'spec.json'));
       if (!childSpec) {
         warn(`功能 ${k}`, '缺 spec.json（用 scaffold --parent 建）');
         continue;

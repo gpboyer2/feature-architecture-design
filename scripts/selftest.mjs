@@ -16,6 +16,7 @@ import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { graphModel, shapeIndex } from './lib-shapes.mjs';
+import { exists } from './lib/fs.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL = path.resolve(__dirname, '..');
@@ -32,15 +33,6 @@ const check = (name, ok, detail = '') => {
   const mark = ok ? '\x1b[32mPASS\x1b[0m' : '\x1b[31mFAIL\x1b[0m';
   console.log(`  ${mark}  ${name.padEnd(34, ' ')} ${detail}`);
 };
-
-async function exists(p) {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function copyInto(src, dest) {
   await fs.mkdir(dest, { recursive: true });

@@ -16,6 +16,8 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { exists } from './lib/fs.mjs';
+import { stamp } from './lib/time.mjs';
 
 function parseArgs(argv) {
   const out = { dir: 'docs/spec-arch', slug: '', title: '', mode: 'forward', kind: '', parent: '', force: false };
@@ -95,10 +97,6 @@ if (await exists(specPath)) {
 }
 
 const now = new Date();
-// 版本号用年月日时分秒：同一产物反复出图时，靠它区分是哪一版
-const stamp = (d) =>
-  `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}` +
-  `-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
 const version = stamp(now);
 const spec = {
   schemaVersion: 2,
@@ -135,12 +133,3 @@ console.log(
     : '  下一步：写 program-flowchart.mmd / state-transition.mmd / architecture.md（界面类再写 user-flow.mmd）'
 );
 console.log(dir);
-
-async function exists(p) {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}

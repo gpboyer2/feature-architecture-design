@@ -12,6 +12,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { stamp, human } from './lib/time.mjs';
 
 function parseArgs(argv) {
   const out = { dir: '', note: '', set: '', show: false, list: false };
@@ -26,20 +27,7 @@ function parseArgs(argv) {
   return out;
 }
 
-export function stamp(d = new Date()) {
-  const p = (n) => String(n).padStart(2, '0');
-  return (
-    `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
-    `-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
-  );
-}
-
-/** 20261204-211724 → 2026-12-04 21:17:24；认不出来就原样返回 */
-export function human(v) {
-  const m = String(v || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/);
-  if (!m) return String(v || '');
-  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
-}
+export { stamp, human };
 
 const args = parseArgs(process.argv.slice(2));
 if (!args.dir) {

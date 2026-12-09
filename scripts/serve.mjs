@@ -28,6 +28,8 @@ import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 // 图源码的单一事实来源：门禁、抽屉、fixture 共用这一份解析，不再在浏览器里各解一遍
 import { graphModel, parseMarks } from './lib-shapes.mjs';
+import { readJSON, isFile, dirsOf } from './lib/fs.mjs';
+import { human } from './lib/time.mjs';
 
 /** 跨平台打开浏览器：macOS / Linux(xdg-open) / Windows(start)，失败不抛未捕获异常 */
 function openBrowser(url) {
@@ -48,6 +50,8 @@ const CLASSES = [
   { id: 'architecture', label: '技术架构设计', file: 'architecture.md', kind: 'doc' },
 ];
 const CLASS_IDS = new Set(CLASSES.map((c) => c.id));
+/** 列目录时永远跳过的名字：依赖目录与证据包都不算产物根/子功能 */
+const SKIP_DIRS = ['node_modules', 'evidence'];
 
 function parseArgs(argv) {
   const out = { dirs: [], port: null, host: '0.0.0.0', open: false, force: false, killOld: false, ephemeral: false };
@@ -106,39 +110,11 @@ let ACTIVE_QS = '';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-async function readJSON(p, fallback = null) {
-  try {
-    return JSON.parse(await fsp.readFile(p, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
-async function fileExists(p) {
-  try {
-    const st = await fsp.stat(p);
-    return st.isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function dirsOf(p) {
-  try {
-    const es = await fsp.readdir(p, { withFileTypes: true });
-    return es
-      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules' && e.name !== 'evidence')
-      .map((e) => e.name);
-  } catch {
-    return [];
-  }
-}
-
 /** 描述一个产物目录；没有任何产物也没有 manifest 时返回 null */
 async function describe(dir, rel, parent) {
   const manifest = (await readJSON(path.join(dir, 'spec.json'), null)) || {};
   const present = {};
-  for (const c of CLASSES) present[c.id] = await fileExists(path.join(dir, c.file));
+  for (const c of CLASSES) present[c.id] = await isFile(path.join(dir, c.file));
   const any = Object.values(present).some(Boolean) || Boolean(manifest.title);
   if (!any) return null;
 
@@ -146,7 +122,7 @@ async function describe(dir, rel, parent) {
   if (!parent) {
     if (manifest.kind === 'product') kind = 'product';
     else if (manifest.kind === 'feature') kind = 'feature';
-    else if ((await dirsOf(path.join(dir, 'features'))).length > 0) kind = 'product';
+    else if ((await dirsOf(path.join(dir, 'features'), SKIP_DIRS)).length > 0) kind = 'product';
   }
 
   return {
@@ -169,14 +145,14 @@ async function describe(dir, rel, parent) {
 /** 全部节点：产品在前，其功能紧随其后 */
 async function listNodes(root = ROOT) {
   const out = [];
-  for (const name of await dirsOf(root)) {
+  for (const name of await dirsOf(root, SKIP_DIRS)) {
     const dir = path.join(root, name);
     const node = await describe(dir, name, null);
     if (!node) continue;
     out.push(node);
     if (node.kind === 'product') {
       const kids = [];
-      for (const sub of await dirsOf(path.join(dir, 'features'))) {
+      for (const sub of await dirsOf(path.join(dir, 'features'), SKIP_DIRS)) {
         const child = await describe(path.join(dir, 'features', sub), `${name}/features/${sub}`, name);
         if (child) {
           child.slug = sub;
@@ -211,7 +187,7 @@ async function loadNode(rel, root = ROOT) {
   const artifacts = {};
   for (const c of CLASSES) {
     const p = path.join(dir, c.file);
-    artifacts[c.id] = (await fileExists(p)) ? await fsp.readFile(p, 'utf8') : null;
+    artifacts[c.id] = (await isFile(p)) ? await fsp.readFile(p, 'utf8') : null;
   }
   node.artifacts = artifacts;
   node.evidence = await loadEvidence(dir);
@@ -577,10 +553,10 @@ function renderFeature(node, activeClass, port, focus = false) {
         esc(node.dir) + ' --note "改了什么"）</span></div>';
     }
     const hist = (mf.revisions || []).slice().reverse();
-    return `<div class="ver"><span class="ver-tag">版本 ${esc(humanStamp(mf.version))}</span>` +
+    return `<div class="ver"><span class="ver-tag">版本 ${esc(human(mf.version))}</span>` +
       (hist.length > 1
         ? `<details class="ver-hist"><summary>共 ${hist.length} 版</summary><ul>${hist
-            .map((r) => `<li>${r.version === mf.version ? '<b>' : ''}${esc(humanStamp(r.version))}${r.version === mf.version ? ' ← 当前</b>' : ''}<span class="dim">${esc(r.note || '')}</span></li>`)
+            .map((r) => `<li>${r.version === mf.version ? '<b>' : ''}${esc(human(r.version))}${r.version === mf.version ? ' ← 当前</b>' : ''}<span class="dim">${esc(r.note || '')}</span></li>`)
             .join('')}</ul></details>`
         : '') +
       '</div>';
@@ -1352,11 +1328,6 @@ ${body}
 })();
 </script>
 </body></html>`;
-}
-
-function humanStamp(v) {
-  const m = String(v || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/);
-  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : String(v || '');
 }
 
 function send(res, status, body, type = 'text/html; charset=utf-8') {
