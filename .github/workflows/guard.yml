@@ -6,7 +6,7 @@ name: PR Guard
 # 机器人（如 release-please）不受白名单约束。
 on:
   pull_request:
-    branches: ["main"]
+    branches: ["main", "dev"]
 
 permissions:
   contents: read
