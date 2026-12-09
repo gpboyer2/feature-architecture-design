@@ -1,0 +1,20 @@
+name: Release Please
+
+# 基于 Conventional Commits 自动计算版本、改 package.json、生成 CHANGELOG 并发版。
+# 版本号只由本流程维护，贡献者不要手改 version。
+on:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

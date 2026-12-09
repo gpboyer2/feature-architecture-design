@@ -1,0 +1,13 @@
+# 代码所有者：任何改动默认需要仓库所有者审查
+* @gpboyer2
+
+# 核心流程 / 产物清单 / 发布与 CI 配置：锁死，外部 PR 改不动
+/.github/ @gpboyer2
+/scripts/ @gpboyer2
+/references/ @gpboyer2
+/templates/ @gpboyer2
+/SKILL.md @gpboyer2
+/README.md @gpboyer2
+/package.json @gpboyer2
+/release-please-config.json @gpboyer2
+/.release-please-manifest.json @gpboyer2

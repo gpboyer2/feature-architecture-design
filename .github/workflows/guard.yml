@@ -1,54 +1,47 @@
 name: PR Guard
 
-# 只对 PR 生效：校验 commit 消息规范 + 拦截外部贡献改核心文件/版本号。
+# 只对 PR 生效：
+#  1) 校验 PR 标题（squash 合入时即最终 commit 消息）；
+#  2) 外部贡献只允许改 plugins/、examples/、docs/（白名单），越界直接拦。
+# 机器人（如 release-please）不受白名单约束。
 on:
   pull_request:
     branches: ["main"]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   pr-guard:
     runs-on: ubuntu-latest
     steps:
+      - name: 校验 PR 标题（Conventional Commits）
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "PR 标题：$PR_TITLE"
+          printf '%s' "$PR_TITLE" | grep -Eq '^(feat|fix|refactor|docs|chore|test|perf|build|ci|style)(\([^)]+\))?: .+' \
+            || { echo "::error::PR 标题须为 Conventional Commits：type(scope): 摘要，例如 feat(plugin): 新增某扩展"; exit 1; }
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 校验 commit 消息规范
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -uo pipefail
-          git fetch --no-tags origin "$BASE_REF"
-          bad=0
-          while read -r subj; do
-            [ -z "$subj" ] && continue
-            case "$subj" in
-              feat*|fix*|refactor*|docs*|chore*|test*|perf*|build*|ci*|style*) : ;;
-              *) echo "::error::commit 消息不合规（应以 feat/fix/refactor/docs/chore/test/perf/build/ci/style 开头）：$subj"; bad=1 ;;
-            esac
-            echo "$subj" | grep -Eq '^(feat|fix|refactor|docs|chore|test|perf|build|ci|style)(\([^)]+\))?: .+' \
-              || { echo "::error::commit 消息格式应为 type(scope): 摘要 ：$subj"; bad=1; }
-          done < <(git log --format='%s' "origin/$BASE_REF"..HEAD)
-          [ "$bad" -eq 0 ] || exit 1
-
-      - name: 外部贡献只允许插件/示例类改动
-        if: github.event.pull_request.user.login != github.repository_owner
+      - name: 外部贡献仅允许插件/示例/文档路径（白名单）
+        if: ${{ github.event.pull_request.user.login != github.repository_owner && github.event.pull_request.user.type != 'Bot' && !contains(github.event.pull_request.head.ref, 'release-please') }}
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -uo pipefail
           git fetch --no-tags origin "$BASE_REF"
           changed="$(git diff --name-only "origin/$BASE_REF"...HEAD || true)"
-          echo "本 PR 改动文件："; echo "$changed"
-          protected_re='^(package\.json|SKILL\.md|scripts/|templates/|references/|\.github/)'
-          hit="$(printf '%s\n' "$changed" | grep -E "$protected_re" || true)"
-          if [ -n "$hit" ]; then
-            echo "::error::外部贡献不允许修改核心流程 / 产物清单 / 版本号 / CI："
-            echo "$hit"
-            echo "只允许以插件或示例形式新增（plugins/、examples/）；核心改动请先开 issue 由维护者处理。"
+          echo "本 PR 改动文件："; printf '%s\n' "$changed"
+          bad="$(printf '%s\n' "$changed" | grep -vE '^(plugins/|examples/|docs/)' | grep -v '^$' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::外部贡献只允许修改 plugins/、examples/、docs/ 下的内容；以下越界："
+            printf '%s\n' "$bad"
+            echo "核心流程 / 产物清单 / 版本号 / CI 由维护者维护；需要改动请先开 issue。"
             exit 1
           fi
-          echo "仅插件/示例类改动，放行。"
+          echo "✔ 改动全部在允许目录内，放行。"
