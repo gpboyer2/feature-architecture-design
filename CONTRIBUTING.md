@@ -30,6 +30,18 @@
 ...
 ```
 
+## 合并门禁（PR Guard）
+
+合并前会强制检查，任何一项不过都不能合：
+
+- `package.json` 的 `version` 被改（只允许 release-please 发布流程）
+- 删除文件（需维护者加 label `allow-deletions` 才放行）
+- 产物数量缩水（`serve` 页签 / `scaffold` artifacts / `SKILL` 产物表）
+- PR 标题不符合 Conventional Commits
+- 外部贡献越界修改核心文件
+
+同时会把「本次 PR 变更影响」自动贴到 PR（改动/删除/版本/产物数量），合并前先看它。
+
 ## 分支约定
 
 - `dev`：默认开发分支，日常改动与外部 PR 都提到这里
