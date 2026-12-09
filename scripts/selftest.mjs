@@ -12,7 +12,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import { get as httpGet } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { graphModel, shapeIndex } from './lib-shapes.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL = path.resolve(__dirname, '..');
@@ -53,9 +56,60 @@ function runNode(args, opts = {}) {
   return spawnSync(process.execPath, args, { encoding: 'utf8', ...opts });
 }
 
-function startServe(dir) {
+function freePort() {
   return new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [path.join(SKILL, 'scripts', 'serve.mjs'), '--dir', dir, '--port', '0', '--ephemeral', '--no-adopt'], {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+function getJsonOnce(url) {
+  return new Promise((resolve, reject) => {
+    // agent:false：换绑会关闭旧实例，绝不能复用旧连接池里的 keep-alive 套接字。
+    const req = httpGet(url, { agent: false }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`HTTP ${res.statusCode}`));
+        try { resolve(JSON.parse(body)); } catch (err) { reject(err); }
+      });
+    });
+    req.setTimeout(1000, () => req.destroy(new Error('请求超时')));
+    req.on('error', reject);
+  });
+}
+
+async function fetchJsonReady(url, accept = () => true, attempts = 30) {
+  let lastError;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const json = await getJsonOnce(url);
+      if (accept(json)) return json;
+    } catch (err) {
+      lastError = err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`等待 JSON 接口就绪失败：${url}${lastError ? `（${lastError.message}）` : ''}`);
+}
+
+function waitForExit(proc, timeout = 4000) {
+  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { proc.off('exit', done); resolve(false); }, timeout);
+    function done() { clearTimeout(timer); resolve(true); }
+    proc.once('exit', done);
+  });
+}
+
+function startServe(dir, { host = '0.0.0.0', port = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [path.join(SKILL, 'scripts', 'serve.mjs'), '--dir', dir, '--port', String(port), '--host', host, '--ephemeral', '--no-adopt'], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let buf = '';
@@ -105,6 +159,64 @@ async function main() {
   const failLine = (String(t.stdout).match(/# fail (\d+)/) || [])[1];
   check('样例单测全绿', t.status === 0, `${passLine || '?'} 通过 / ${failLine || '?'} 失败`);
 
+  // 1b. 图模型 fixture：抽屉用的 graphModel 必须和门禁 shapeIndex 认出同一批形状。
+  //     #2 review 撤 Approve 的根因：旧浏览器解析器漏 10 个节点、吞掉整条否决分支。
+  const graphFixtures = [
+    ['产品级流程图', path.join(EXPECTED, 'program-flowchart.mmd'), 27],
+    ['order-pay 流程图', path.join(EXPECTED, 'features', 'order-pay', 'program-flowchart.mmd'), 42],
+    ['fulfillment 流程图', path.join(EXPECTED, 'features', 'fulfillment', 'program-flowchart.mmd'), 35],
+  ];
+  for (const [label, file, expectNodes] of graphFixtures) {
+    const src = await fs.readFile(file, 'utf8');
+    const g = graphModel(src);
+    const idx = shapeIndex(src);
+    const gNodes = Object.keys(g.nodes).length;
+    check(
+      `${label}：图模型与门禁节点数一致`,
+      gNodes === idx.nodes.size && gNodes === expectNodes,
+      `graph=${gNodes} 门禁=${idx.nodes.size} 预期=${expectNodes} 边=${g.edges.length}`
+    );
+  }
+  const stateGraph = graphModel(await fs.readFile(path.join(EXPECTED, 'state-transition.mmd'), 'utf8'));
+  const stateEdge = (from, to, label) => stateGraph.edges.find((e) => e.from === from && e.to === to && e.label === label);
+  check(
+    '状态图起止边与触发事件完整',
+    stateGraph.edges.length === 14 &&
+      Boolean(stateEdge('[*]', 'Pending', '订单支付 / 创建订单成功')) &&
+      Boolean(stateEdge('Closed', '[*]', '终态')) &&
+      Boolean(stateEdge('Refunded', '[*]', '终态')),
+    `边=${stateGraph.edges.length}，[*]→Pending、Closed/Refunded→[*] 均保留标签`
+  );
+  check(
+    '状态图节点数与门禁一致',
+    Object.keys(stateGraph.nodes).length === shapeIndex(await fs.readFile(path.join(EXPECTED, 'state-transition.mmd'), 'utf8')).nodes.size,
+    `graph=${Object.keys(stateGraph.nodes).length}`
+  );
+  const shopGraph = graphModel(await fs.readFile(path.join(EXPECTED, 'program-flowchart.mmd'), 'utf8'));
+  const hasEdge = (a, b, label) => shopGraph.edges.some((e) => e.from === a && e.to === b && (!label || e.label.includes(label)));
+  check(
+    '链式否定分支未被吞掉',
+    hasEdge('C', 'C1', '否') && hasEdge('C1', 'Z1') && hasEdge('D2', 'Z2') && hasEdge('E3', 'Z3'),
+    'C→C1(否)→Z1、D2→Z2、E3→Z3 都在'
+  );
+  check(
+    '多跳上的中间节点都进了图',
+    ['C1', 'Z1', 'D2', 'Z2', 'E3', 'Z3', 'H1', 'Z4', 'M1', 'Z5'].every((id) => id in shopGraph.nodes),
+    '旧实现漏的 10 个节点全部识别'
+  );
+  const hyphenGraph = graphModel('flowchart TD\n  pre-check{检查?} ---> next_node[下一步]\n');
+  check(
+    '连字符 id 与 ---> 箭头',
+    'pre-check' in hyphenGraph.nodes && hyphenGraph.edges.some((e) => e.from === 'pre-check' && e.to === 'next_node'),
+    '门禁认、抽屉也认'
+  );
+  const sgGraph = graphModel('flowchart TD\n  subgraph 阶段一[阶段一 · 下单]\n    A[甲] --> B[乙]\n  end\n');
+  check(
+    'subgraph 标题写法可识别',
+    Object.keys(sgGraph.groups).length === 1 && sgGraph.groupOf['A'],
+    '不再只认 subgraph id[标题]'
+  );
+
   // 2. scaffold：产品 + 两个功能
   const s1 = runNode([path.join(SKILL, 'scripts', 'scaffold.mjs'), '--dir', D, '--slug', 'shop', '--title', '商城交易', '--mode', 'product']);
   const s2 = runNode([
@@ -153,6 +265,20 @@ async function main() {
         (id) => `%% @bind ${id} none="正推示例，代码未落地"`
       ),
       '',
+      '%% 每个形状都要有一句职责说明，抽屉的第一段就是它',
+      '%% @note A "用户提交导出参数"',
+      '%% @note B "校验筛选条件与列选择"',
+      '%% @note B1 "参数不合法时返回 400"',
+      '%% @note Z1 "参数被拒，导出未开始"',
+      '%% @note C "检查行数是否超过上限"',
+      '%% @note C1 "行数超限时拒绝并提示缩小范围"',
+      '%% @note Z2 "数据量过大，导出未开始"',
+      '%% @note D "异步生成导出文件"',
+      '%% @note E "检查文件是否生成成功"',
+      '%% @note E1 "生成失败时标记任务失败"',
+      '%% @note Z3 "生成失败，提示稍后重试"',
+      '%% @note F "文件生成完成，可下载"',
+      '',
     ].join('\n')
   );
   await fs.writeFile(
@@ -176,6 +302,11 @@ async function main() {
       '  end note',
       '',
       ...['Idle','Running','Done','Failed'].map((id) => `%% @bind ${id} none="正推示例，代码未落地"`),
+      '',
+      '%% @note Idle "还没有导出任务，等待用户提交"',
+      '%% @note Running "任务正在生成文件"',
+      '%% @note Done "文件已生成，等待下载或过期清理"',
+      '%% @note Failed "生成失败，可重试"',
       '',
     ].join('\n')
   );
@@ -265,6 +396,75 @@ async function main() {
   const v4 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', path.join(D, 'export')]);
   check('validate 独立功能（N/A 登记）', v4.status === 0, '缺交互图但有登记，不算硬伤');
 
+  // 5.0 说明与命名门禁：缺 @note 只警告；悬空/重复 @note、同 id 多标签、状态 id 重复声明必须 FAIL
+  const copyExport = async (name) => {
+    const dst = path.join(D, name);
+    await fs.rm(dst, { recursive: true, force: true });
+    await fs.cp(path.join(D, 'export'), dst, { recursive: true });
+    return dst;
+  };
+  const editFile = async (dir, file, fn) => {
+    const p = path.join(dir, file);
+    await fs.writeFile(p, fn(await fs.readFile(p, 'utf8')));
+  };
+  // validate 的输出带 ANSI 颜色，断言前先剥掉，否则 WARN/FAIL 后面隔着转义码匹配不上
+  const plainOut = (s) => String(s || '').replace(/\x1b\[[0-9;]*m/g, '');
+
+  const noteMissDir = await copyExport('.note-missing');
+  await editFile(noteMissDir, 'program-flowchart.mmd', (s) => s.split('\n').filter((l) => !/^%%\s*@note\s+C\b/.test(l)).join('\n'));
+  const vNoteMiss = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteMissDir]);
+  const vNoteMissOut = plainOut(vNoteMiss.stdout);
+  check(
+    '缺 @note 只警告不误杀',
+    vNoteMiss.status === 0 && /WARN\s+形状说明/.test(vNoteMissOut),
+    (vNoteMissOut.match(/WARN\s+形状说明[^\n]*/) || ['没提示'])[0].trim().slice(0, 56)
+  );
+  await fs.rm(noteMissDir, { recursive: true, force: true });
+
+  const noteGhostDir = await copyExport('.note-ghost');
+  await editFile(noteGhostDir, 'program-flowchart.mmd', (s) => s + '\n%% @note GHOST "指向了不存在的形状"\n');
+  const vNoteGhost = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteGhostDir]);
+  const vNoteGhostOut = plainOut(vNoteGhost.stdout);
+  check(
+    '悬空 @note 必须 FAIL',
+    vNoteGhost.status !== 0 && /FAIL\s+形状说明/.test(vNoteGhostOut),
+    (vNoteGhostOut.match(/FAIL\s+形状说明[^\n]*/) || ['没拦住'])[0].trim().slice(0, 56)
+  );
+  await fs.rm(noteGhostDir, { recursive: true, force: true });
+
+  const dupNoteDir = await copyExport('.note-dup');
+  await editFile(dupNoteDir, 'program-flowchart.mmd', (s) => s + '\n%% @note C "又写了一条说明"\n');
+  const vDupNote = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', dupNoteDir]);
+  const vDupNoteOut = plainOut(vDupNote.stdout);
+  check(
+    '同一形状重复 @note 必须 FAIL',
+    vDupNote.status !== 0 && /FAIL\s+形状说明/.test(vDupNoteOut),
+    (vDupNoteOut.match(/FAIL\s+形状说明[^\n]*/) || ['没拦住'])[0].trim().slice(0, 56)
+  );
+  await fs.rm(dupNoteDir, { recursive: true, force: true });
+
+  const dupAliasDir = await copyExport('.state-dup');
+  await editFile(dupAliasDir, 'state-transition.mmd', (s) => s.replace('  state "空闲" as Idle', '  state "空闲" as Idle\n  state "另一个空闲" as Idle'));
+  const vDupAlias = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', dupAliasDir]);
+  const vDupAliasOut = plainOut(vDupAlias.stdout);
+  check(
+    '状态 id 重复声明必须 FAIL',
+    vDupAlias.status !== 0 && /FAIL\s+节点命名/.test(vDupAliasOut),
+    (vDupAliasOut.match(/FAIL\s+节点命名[^\n]*/) || ['没拦住'])[0].trim().slice(0, 56)
+  );
+  await fs.rm(dupAliasDir, { recursive: true, force: true });
+
+  const labelClashDir = await copyExport('.label-clash');
+  await editFile(labelClashDir, 'program-flowchart.mmd', (s) => s.replace('  B -- 是 --> C{"行数超过 10 万?"}', '  B -- 是 --> C{"行数超过 10 万?"}\n  C{"另一个判定"}'));
+  const vLabelClash = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', labelClashDir]);
+  const vLabelClashOut = plainOut(vLabelClash.stdout);
+  check(
+    '同一 id 两个标签必须 FAIL',
+    vLabelClash.status !== 0 && /FAIL\s+节点命名/.test(vLabelClashOut),
+    (vLabelClashOut.match(/FAIL\s+节点命名[^\n]*/) || ['没拦住'])[0].trim().slice(0, 56)
+  );
+  await fs.rm(labelClashDir, { recursive: true, force: true });
+
   // 5.1 反向用例：只要有一个形状没绑定，就必须 FAIL——这条是硬性门禁，不能退化成警告
   const badDir = path.join(D, '.bad-bind');
   await fs.rm(badDir, { recursive: true, force: true });
@@ -279,7 +479,7 @@ async function main() {
   badSpec.mode = 'reverse';
   await fs.writeFile(path.join(badDir, 'spec.json'), JSON.stringify(badSpec, null, 2) + '\n');
   const v5 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', badDir]);
-  const v5out = String(v5.stdout || '');
+  const v5out = plainOut(v5.stdout);
   // 5.2 正推产物（代码没落地）不强制绑定：把 @bind 全删掉也必须通过
   const fwdDir = path.join(D, '.fwd-nobind');
   await fs.rm(fwdDir, { recursive: true, force: true });
@@ -292,15 +492,78 @@ async function main() {
     await fs.writeFile(path.join(fwdDir, f), t.split('\n').filter((l) => !/^%%\s*@bind/.test(l)).join('\n'));
   }
   const v6 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', fwdDir]);
-  const v6out = String(v6.stdout || '');
+  const v6out = plainOut(v6.stdout);
   check('正推产物不强制绑定', v6.status === 0 && /正推产物/.test(v6out), (v6out.match(/PASS\s+形状绑定[^\n]*/) || ['没走正推分支'])[0].trim().slice(0, 46));
+
+  // 5.3 缺 @note：默认 WARN，--strict 升 FAIL，堵住"零说明也能交付"
+  const noteDir = path.join(D, '.note-strict');
+  await fs.rm(noteDir, { recursive: true, force: true });
+  await fs.cp(path.join(D, 'export'), noteDir, { recursive: true });
+  const noteSpec = JSON.parse(await fs.readFile(path.join(noteDir, 'spec.json'), 'utf8'));
+  noteSpec.mode = 'forward';
+  await fs.writeFile(path.join(noteDir, 'spec.json'), JSON.stringify(noteSpec, null, 2) + '\n');
+  for (const f of ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd']) {
+    const p = path.join(noteDir, f);
+    if (!(await exists(p))) continue;
+    const t = await fs.readFile(p, 'utf8');
+    await fs.writeFile(p, t.split('\n').filter((l) => !/^\s*%%\s*@note\b/.test(l)).join('\n'));
+  }
+  const v7 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteDir]);
+  const v7out = plainOut(v7.stdout);
+  const v8 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteDir, '--strict']);
+  const v8out = plainOut(v8.stdout);
+  check(
+    '--strict 把缺 @note 升为 FAIL',
+    v7.status === 0 && /WARN\s+形状说明/.test(v7out) && v8.status !== 0 && /FAIL\s+形状说明/.test(v8out),
+    '默认 WARN，交付门禁加 --strict 即 FAIL'
+  );
+  await fs.rm(noteDir, { recursive: true, force: true });
   await fs.rm(fwdDir, { recursive: true, force: true });
+
+  // --strict 必须覆盖 @note 之外的核心 WARN：虚构接口（反幻觉）默认 WARN、门禁 FAIL
+  const ghostApiDir = await copyExport('.ghost-api');
+  await editFile(ghostApiDir, 'program-flowchart.mmd', (s) =>
+    s + '\n%% @bind Z1 api="POST /api/does-not-exist" table="t" stack="s" func="f @ x:1"\n'
+  );
+  const ga1 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', ghostApiDir]);
+  const ga1out = plainOut(ga1.stdout);
+  const ga2 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', ghostApiDir, '--strict']);
+  const ga2out = plainOut(ga2.stdout);
+  check(
+    '--strict 覆盖反幻觉接口 WARN',
+    ga1.status === 0 && /WARN\s+图例绑定/.test(ga1out) && ga2.status !== 0 && /FAIL\s+图例绑定/.test(ga2out),
+    '默认 WARN，--strict 升 FAIL（不再只 gate @note）'
+  );
+  await fs.rm(ghostApiDir, { recursive: true, force: true });
 
   check('未绑形状必须 FAIL', v5.status !== 0 && v5out.includes('形状绑定'), (v5out.match(/FAIL\s+形状绑定[^\n]*/) || ['没拦住'])[0].trim().slice(0, 60));
   await fs.rm(badDir, { recursive: true, force: true });
 
+  // 5b. host 覆盖必须是行为测试：回环实例收到全网卡请求时，不能静默复用。
+  //     随机端口 + ephemeral，只操作本次启动的进程，不碰用户的持久服务账本。
+  const swapPort = await freePort();
+  const loopback = await startServe(D, { host: '127.0.0.1', port: swapPort });
+  let replacement = null;
+  let swapOk = false;
+  let swapDetail = '';
+  try {
+    const before = await fetchJsonReady(`http://127.0.0.1:${swapPort}/api/index.json`);
+    replacement = await startServe(D, { host: '0.0.0.0', port: swapPort });
+    const after = await fetchJsonReady(
+      `http://127.0.0.1:${swapPort}/api/index.json`,
+      (json) => json.host === '0.0.0.0' && json.pid === replacement.proc.pid
+    );
+    const oldExited = await waitForExit(loopback.proc);
+    swapOk = before.host === '127.0.0.1' && after.host === '0.0.0.0' && after.pid === replacement.proc.pid && oldExited;
+    swapDetail = `host ${before.host}→${after.host}，旧进程退出=${oldExited}，端口=${swapPort}`;
+  } finally {
+    loopback.proc.kill('SIGTERM');
+    if (replacement) replacement.proc.kill('SIGTERM');
+  }
+  check('监听范围盖不住时替换旧实例', swapOk, swapDetail);
+
   // 6. 起服务并抓页面
-  const { proc, port } = await startServe(D);
+  const { proc, port, log } = await startServe(D);
   const base = `http://127.0.0.1:${port}`;
 
   // 端口复用：同一个目录再启一次，必须认出已有实例而不是占新端口
@@ -318,25 +581,66 @@ async function main() {
   check('索引页', idx.status === 200 && idx.html.includes('产品') && idx.html.includes('订单支付'), '产品→功能两层');
 
   const flow = await get('/?class=program-flowchart&feature=shop');
-  // 抽屉是浮层，允许自己有滚动；正文区（图/文档/侧栏）不许出现独立滚动条
+  // 抽屉是浮层，允许自己有滚动；正文区（图/文档/侧栏）不许出现独立滚动条。
+  // overflow-x / overflow-y 改名也算违规，别让改个属性名就绕过断言。
   const flowBody = flow.html.replace(/\.drawer[^{]*\{[^}]*\}/g, '');
+  const scrollRule = /overflow(?:-x|-y)?\s*:\s*(?:auto|scroll)/;
   check(
     '无内容区滚动条',
-    !flowBody.includes('max-height:76vh') && !flowBody.includes('overflow:auto'),
-    '图/文档/侧栏都跟随整页滚动（抽屉浮层除外）'
+    !flowBody.includes('max-height:76vh') && !scrollRule.test(flowBody),
+    '整页滚动；overflow / overflow-x / overflow-y 都拦'
   );
   check('页面显示版本号', /版本\s*\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}/.test(flow.html), (flow.html.match(/版本[^<]{0,26}/) || ['没显示'])[0]);
   check('抽屉绑定数据已内嵌', flow.html.includes('id="bind-program-flowchart"') && flow.html.includes('"bindings"'), '图例点击可查接口');
+  check('抽屉说明数据已内嵌', flow.html.includes('id="bind-program-flowchart"') && flow.html.includes('"notes"'), '@note 可用于解释每一步');
+  check(
+    '抽屉解释型文案已内置',
+    flow.html.includes('这段在讲什么') && flow.html.includes('在流程里的位置') && flow.html.includes('起点标记') && flow.html.includes('结束标记'),
+    '不是只报“没交代”'
+  );
+  check(
+    '长文本不撑破布局',
+    flow.html.includes('overflow-wrap:anywhere') &&
+      /\.side\{[^}]*min-width:0/.test(flow.html) &&
+      /html\[data-view="single"\]\s+\.canvas\{[^}]*overflow:visible/.test(flow.html) &&
+      !/\.canvas\{[^}]*overflow-x/.test(flow.html),
+    '路径/函数名换行，整页随浏览器滚而不是画布自己滚'
+  );
   check(
     '抽屉默认不占空间',
     /\.drawer\{[^}]*position:fixed/.test(flow.html) && /\.drawer\{[^}]*translateX/.test(flow.html),
     '默认移出视口，静态模式不影响截图'
   );
-  check('没有全览 tab', !flow.html.includes('全览') && (flow.html.match(/class="tab [^"]*"/g) || []).length === 5, '只有五类产物');
+  check('没有全览 tab', !flow.html.includes('全览') && (flow.html.match(/class="tab [^"]*"/g) || []).length === 4, '只有四类产物');
 
   const legacy = await fetch(`${base}/?class=all&feature=shop`, { redirect: 'manual' });
   check('旧 all 链接自动跳转', legacy.status === 302 && String(legacy.headers.get('location')).includes('program-flowchart'), `status=${legacy.status}`);
 
+  const legacyTech = await fetch(`${base}/?class=tech-pipeline&feature=shop`, { redirect: 'manual' });
+  check('旧 tech-pipeline 链接自动跳转', legacyTech.status === 302 && String(legacyTech.headers.get('location')).includes('program-flowchart'), `status=${legacyTech.status}`);
+
+  // 主线能力回归：合并四件套时，main 上已有的功能不能被整段覆盖
+  const focus = await get('/?class=program-flowchart&feature=shop&focus=1');
+  check(
+    '单页打开能力',
+    flow.html.includes('data-act="focus"') &&
+      focus.html.includes('data-view="focus"') &&
+      focus.html.includes('focus-wrap') &&
+      !focus.html.includes('class="tab '),
+    '按钮 + /?focus=1 单页视图，无导航'
+  );
+  check(
+    'SVG 导出用 XMLSerializer',
+    flow.html.includes('XMLSerializer().serializeToString') && !flow.html.includes('clone.outerHTML'),
+    '独立 .svg 按 XML 解析不会因 <br> 报错'
+  );
+  check('API 上报 host', apiJson.host === '0.0.0.0', `host=${apiJson.host}`);
+  const startLog = log();
+  check(
+    '默认监听 0.0.0.0 且提示局域网地址',
+    startLog.includes('局域网') && /http:\/\/(?:\d{1,3}\.){3}\d{1,3}:/.test(startLog),
+    '起服务把链接发给同事的用法还在'
+  );
   const classes = ['program-flowchart', 'state-transition-diagram', 'architecture', 'user-flow'];
   const idMap = {
     'program-flowchart': 'mmd-program-flowchart',
