@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { graphModel, shapeIndex, unboundIds } from './lib/shapes/index.mjs';
-import { exists } from './lib/fs.mjs';
+import { exists, writeJSON } from './lib/fs.mjs';
 import { stripAnsi } from './lib/text.mjs';
 import {
   createChecker,
@@ -287,7 +287,7 @@ async function main() {
   const exSpecPath = path.join(exDir, 'spec.json');
   const exSpec = JSON.parse(await fs.readFile(exSpecPath, 'utf8'));
   exSpec.notApplicable = { 'user-flow': '纯后端，无界面' };
-  await fs.writeFile(exSpecPath, JSON.stringify(exSpec, null, 2) + '\n');
+  await writeJSON(exSpecPath, exSpec);
   check('scaffold 独立功能', s4.status === 0, 'export（无 parent）');
 
 
@@ -382,7 +382,7 @@ async function main() {
   // 反推才有代码可回指，强制绑定；这里把方向改成 reverse 再验拦截
   const badSpec = JSON.parse(await fs.readFile(path.join(badDir, 'spec.json'), 'utf8'));
   badSpec.mode = 'reverse';
-  await fs.writeFile(path.join(badDir, 'spec.json'), JSON.stringify(badSpec, null, 2) + '\n');
+  await writeJSON(path.join(badDir, 'spec.json'), badSpec);
   const v5 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', badDir]);
   const v5out = stripAnsi(v5.stdout);
   // 5.2 正推（代码没落地）也必须逐形状写明实现细节：显式 none 才算数。
@@ -400,7 +400,7 @@ async function main() {
   await fs.cp(path.join(D, 'export'), fwdDir, { recursive: true });
   const fwdSpec = JSON.parse(await fs.readFile(path.join(fwdDir, 'spec.json'), 'utf8'));
   fwdSpec.mode = 'forward';
-  await fs.writeFile(path.join(fwdDir, 'spec.json'), JSON.stringify(fwdSpec, null, 2) + '\n');
+  await writeJSON(path.join(fwdDir, 'spec.json'), fwdSpec);
   for (const f of ['program-flowchart.mmd', 'state-transition.mmd']) {
     const t = await fs.readFile(path.join(fwdDir, f), 'utf8');
     await fs.writeFile(path.join(fwdDir, f), t.split('\n').filter((l) => !/^%%\s*@bind/.test(l)).join('\n'));
@@ -450,7 +450,7 @@ async function main() {
   await fs.cp(path.join(D, 'export'), noteDir, { recursive: true });
   const noteSpec = JSON.parse(await fs.readFile(path.join(noteDir, 'spec.json'), 'utf8'));
   noteSpec.mode = 'forward';
-  await fs.writeFile(path.join(noteDir, 'spec.json'), JSON.stringify(noteSpec, null, 2) + '\n');
+  await writeJSON(path.join(noteDir, 'spec.json'), noteSpec);
   for (const f of ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd']) {
     const p = path.join(noteDir, f);
     if (!(await exists(p))) continue;
@@ -484,6 +484,36 @@ async function main() {
     '默认 WARN，--strict 升 FAIL（不再只 gate @note）'
   );
   await fs.rm(ghostApiDir, { recursive: true, force: true });
+
+  // 技术实现链路图必须说人话：画布出现类名/函数名 → FAIL；全程不标技术债 → WARN（--strict 升 FAIL）
+  // 这条守护「用<技术件>做<事>」这条用户硬要求，防止后来人把检查删了、又把类名/函数名贴回画布。
+  const TP_GOLD = await fs.readFile(path.join(EXPECTED, 'tech-pipeline.mmd'), 'utf8');
+  const tpBadDir = await copyExport('.tp-bad');
+  await fs.writeFile(path.join(tpBadDir, 'tech-pipeline.mmd'), TP_GOLD);
+  await editFile(tpBadDir, 'tech-pipeline.mmd', (s) =>
+    s.replace('flowchart TD', 'flowchart TD\n  T0 --> TZB["⑩ 编译 (CMake) QtBuildRepair / AltRunner"]\n  T0 --> TZC["⑦ 一段很长很长很长很长很长很长很长很长很长很长很长很长的说明放在前面把类名顶到六十个字之后 UnitTestModelGateway"]')
+  );
+  const tb = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', tpBadDir]);
+  const tbout = stripAnsi(tb.stdout);
+  check(
+    '技术实现链路图禁止类名/函数名',
+    tb.status !== 0 && /FAIL\s+链路图说人话/.test(tbout) && tbout.includes('QtBuildRepair') && tbout.includes('UnitTestModelGateway'),
+    '括号后 / 60 字后的类名也要被「链路图说人话」拦下'
+  );
+  await fs.rm(tpBadDir, { recursive: true, force: true });
+
+  const tpDebtDir = await copyExport('.tp-debt');
+  await fs.writeFile(path.join(tpDebtDir, 'tech-pipeline.mmd'), TP_GOLD);
+  await editFile(tpDebtDir, 'tech-pipeline.mmd', (s) => s.replace(/债/g, ''));
+  const td1 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', tpDebtDir]);
+  const td1out = stripAnsi(td1.stdout);
+  const td2 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', tpDebtDir, '--strict']);
+  check(
+    '技术实现链路图提示未标技术债',
+    td1.status === 0 && /WARN\s+链路图技术债/.test(td1out) && td2.status !== 0,
+    '默认 WARN，--strict 升 FAIL'
+  );
+  await fs.rm(tpDebtDir, { recursive: true, force: true });
 
   check('未绑形状必须 FAIL', v5.status !== 0 && v5out.includes('形状绑定'), (v5out.match(/FAIL\s+形状绑定[^\n]*/) || ['没拦住'])[0].trim().slice(0, 60));
   await fs.rm(badDir, { recursive: true, force: true });

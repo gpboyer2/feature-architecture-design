@@ -16,7 +16,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { exists } from './lib/fs.mjs';
+import { exists, writeJSON } from './lib/fs.mjs';
 import { stamp } from './lib/time.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
@@ -117,7 +117,7 @@ const spec = {
   sources: [],
 };
 
-await fs.writeFile(specPath, JSON.stringify(spec, null, 2) + '\n', 'utf8');
+await writeJSON(specPath, spec);
 
 console.log(`✔ 已建：${dir}`);
 console.log(`  spec.json：${specPath}`);

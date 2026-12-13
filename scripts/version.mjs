@@ -12,6 +12,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { writeJSON } from './lib/fs.mjs';
 import { stamp, human } from './lib/time.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
@@ -68,5 +69,5 @@ spec.revisions.push({ version: next, at: new Date().toISOString(), note: args.no
 // 只留最近 20 版，太长的历史没人看
 if (spec.revisions.length > 20) spec.revisions = spec.revisions.slice(-20);
 
-await fs.writeFile(specPath, JSON.stringify(spec, null, 2) + '\n', 'utf8');
+await writeJSON(specPath, spec);
 console.log(`✔ ${spec.slug || path.basename(dir)} 版本 → ${human(next)}  ${args.note || ''}`);

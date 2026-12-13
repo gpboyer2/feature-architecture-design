@@ -4,6 +4,8 @@
  */
 
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
 
 /** 路径是否存在（文件、目录皆可）。 */
 export async function exists(p) {
@@ -40,6 +42,23 @@ export async function readJSON(p, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+/** 写 JSON：统一两空格缩进 + 末尾换行；各脚本别再各写一份 JSON.stringify。 */
+export async function writeJSON(p, value) {
+  await fs.mkdir(path.dirname(p), { recursive: true });
+  await fs.writeFile(p, JSON.stringify(value, null, 2) + '\n', 'utf8');
+}
+
+/** 写 JSON 的同步版：serve 的服务账本在启动路径上，不能改成异步。 */
+export function writeJSONSync(p, value) {
+  fsSync.mkdirSync(path.dirname(p), { recursive: true });
+  fsSync.writeFileSync(p, JSON.stringify(value, null, 2) + '\n');
+}
+
+/** 相对根目录的路径；根目录本身就是目标时用 basename，不让结果为空。 */
+export function relativePath(root, p) {
+  return path.relative(root, p) || path.basename(p);
 }
 
 /** 列子目录名：默认跳过以 . 开头的隐藏目录；exclude 可追加要跳过的名字。 */

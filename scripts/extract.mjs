@@ -13,6 +13,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readJSON, writeJSON, relativePath } from './lib/fs.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
 const args = parseArgs(process.argv.slice(2), {
@@ -81,7 +82,7 @@ async function walk(dir) {
 
 await walk(ROOT);
 
-const rel = (p) => path.relative(ROOT, p) || path.basename(p);
+const rel = (p) => relativePath(ROOT, p);
 
 const ROUTES = [
   { re: /\b(?:app|router|server|fastify)\.(get|post|put|patch|delete|all|use)\(\s*['"`]([^'"`\s]+)['"`]/g, method: 1, p: 2 },
@@ -230,13 +231,13 @@ const probe = async (p, note) => {
     if (st.isFile()) entrypoints.push({ path: p, note });
   } catch {}
 };
-try {
-  const pkg = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
+const pkg = await readJSON(path.join(ROOT, 'package.json'), null);
+if (pkg) {
   if (pkg.main) entrypoints.push({ path: pkg.main, note: 'package.json main' });
   for (const [k, v] of Object.entries(pkg.scripts || {})) {
     if (['dev', 'start', 'build', 'test'].includes(k)) entrypoints.push({ path: String(v).slice(0, 120), note: `npm run ${k}` });
   }
-} catch {}
+}
 for (const p of ['index.js', 'index.ts', 'src/index.ts', 'src/main.ts', 'src/app.ts', 'app.js', 'server.js', 'main.py', 'app.py', 'manage.py', 'main.go', 'cmd/main.go', 'Dockerfile', 'docker-compose.yml', 'docker-compose.yaml']) {
   await probe(p, '常见入口/部署文件');
 }
@@ -289,8 +290,7 @@ const result = {
   limits: { maxFiles: args.maxFiles, maxBytes: args.maxBytes, truncated: files.length >= args.maxFiles },
 };
 
-await fs.mkdir(path.join(OUT, 'evidence'), { recursive: true });
-await fs.writeFile(path.join(OUT, 'evidence', 'evidence.json'), JSON.stringify(result, null, 2) + '\n', 'utf8');
+await writeJSON(path.join(OUT, 'evidence', 'evidence.json'), result);
 
 const b = (s) => `- \`${s}\``;
 const md = [];
