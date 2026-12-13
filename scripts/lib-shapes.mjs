@@ -286,3 +286,15 @@ export function bindGaps(b) {
   if (!b.func.length) gaps.push('缺 func');
   return gaps;
 }
+
+/**
+ * 没交代实现细节的形状 id 全集（按图里出现顺序）。
+ * 门禁 FAIL 判定、页面「N 个形状没交代」计数、自检断言共用这一份口径，
+ * 避免「门禁说 3 个、页面只列出 2 个」的两套算法。
+ */
+export function unboundIds(src) {
+  const idx = shapeIndex(src);
+  const ids = [];
+  for (const [id, n] of idx.nodes) if (bindGaps(n.binds).length) ids.push(id);
+  return ids;
+}

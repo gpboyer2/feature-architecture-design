@@ -1,6 +1,7 @@
 %% 状态流转图模板
 %% 铁律：必须有 [*] 初态与至少一个 [*] 终态；每条边写"触发事件 / 守卫条件"；非法迁移不画，写进 note
 %% 状态 id 可以英文，但必须用 state "中文名" as Idle 让画布显示中文；每个状态写 %% @note
+%% 每个状态还要写 %% @bind <id> …（实现细节）：反推写真实接口/表/栈/函数，正推/纯展示写 none="原因"；缺一个 validate FAIL
 stateDiagram-v2
   state "空闲" as Idle
   state "验证码已发送" as CodeSent
@@ -28,3 +29,10 @@ stateDiagram-v2
 %% @note Verifying "正在校验验证码与失败次数"
 %% @note Locked "连续失败达到阈值，15 分钟内拒绝登录"
 %% @note Authenticated "已通过验证，允许进入应用"
+
+%% ===== 实现细节：每个状态一行 @bind，缺一个 validate FAIL（反推换真实绑定，正推保留 none）=====
+%% @bind Idle none="当前代码暂未实现细节：正推模板，代码未落地"
+%% @bind CodeSent none="当前代码暂未实现细节：正推模板，代码未落地"
+%% @bind Verifying none="当前代码暂未实现细节：正推模板，代码未落地"
+%% @bind Locked none="当前代码暂未实现细节：正推模板，代码未落地"
+%% @bind Authenticated none="当前代码暂未实现细节：正推模板，代码未落地"

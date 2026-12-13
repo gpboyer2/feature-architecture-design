@@ -15,7 +15,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { graphModel, shapeIndex } from './lib-shapes.mjs';
+import { graphModel, shapeIndex, unboundIds } from './lib-shapes.mjs';
 import { exists } from './lib/fs.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -472,7 +472,16 @@ async function main() {
   await fs.writeFile(path.join(badDir, 'spec.json'), JSON.stringify(badSpec, null, 2) + '\n');
   const v5 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', badDir]);
   const v5out = plainOut(v5.stdout);
-  // 5.2 正推产物（代码没落地）不强制绑定：把 @bind 全删掉也必须通过
+  // 5.2 正推（代码没落地）也必须逐形状写明实现细节：显式 none 才算数。
+  //     export 本身就是正推 + 全量 none，应通过；把 @bind 全删掉就必须 FAIL。
+  const fwdOk = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', path.join(D, 'export')]);
+  const fwdOkOut = plainOut(fwdOk.stdout);
+  check(
+    '正推逐形状写 none 视为已交代',
+    fwdOk.status === 0 && /全部交代了实现细节/.test(fwdOkOut),
+    (fwdOkOut.match(/PASS\s+形状绑定[^\n]*/) || ['没走形状绑定'])[0].trim().slice(0, 50)
+  );
+
   const fwdDir = path.join(D, '.fwd-nobind');
   await fs.rm(fwdDir, { recursive: true, force: true });
   await fs.cp(path.join(D, 'export'), fwdDir, { recursive: true });
@@ -485,7 +494,42 @@ async function main() {
   }
   const v6 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', fwdDir]);
   const v6out = plainOut(v6.stdout);
-  check('正推产物不强制绑定', v6.status === 0 && /正推产物/.test(v6out), (v6out.match(/PASS\s+形状绑定[^\n]*/) || ['没走正推分支'])[0].trim().slice(0, 46));
+  check(
+    '正推缺实现细节也必须 FAIL',
+    v6.status !== 0 && /FAIL\s+形状绑定/.test(v6out) && /没有实现细节/.test(v6out),
+    (v6out.match(/FAIL\s+形状绑定[^\n]*/) || ['没拦住'])[0].trim().slice(0, 50)
+  );
+
+  // 5.2b unboundIds：页面清单与门禁同一口径——未绑一个不漏，none 不算未绑
+  {
+    const okSrc = await fs.readFile(path.join(D, 'export', 'program-flowchart.mmd'), 'utf8');
+    const badSrc = await fs.readFile(path.join(fwdDir, 'program-flowchart.mmd'), 'utf8');
+    const okUn = unboundIds(okSrc);
+    const badUn = unboundIds(badSrc);
+    const badTotal = shapeIndex(badSrc).nodes.size;
+    check(
+      'unboundIds 与门禁同口径',
+      okUn.length === 0 && badUn.length === badTotal && badUn.includes('C'),
+      `none 全绑=${okUn.length}，删绑定后=${badUn.length}/${badTotal}`
+    );
+  }
+
+  // 5.2c 状态图：[*] 起止圆点与 note 说明块不是业务形状，未交代清单只认状态（否则数量虚增）
+  {
+    const stSrc = await fs.readFile(path.join(EXPECTED, 'state-transition.mmd'), 'utf8');
+    const stripped = stSrc
+      .split('\n')
+      .filter((l) => !/^%%\s*@bind\s+(Pending|Closed)\b/.test(l))
+      .join('\n');
+    const ids = unboundIds(stripped);
+    const shapeTotal = shapeIndex(stripped).nodes.size;
+    check(
+      '状态图未交代清单只认状态',
+      ids.length === 2 && ids.includes('Pending') && ids.includes('Closed') &&
+        !ids.some((x) => /(^|_)(start|end)$|note/i.test(x)) && shapeTotal === 7,
+      `unbound=${ids.join(',')} 形状=${shapeTotal}`
+    );
+  }
 
   // 5.3 缺 @note：默认 WARN，--strict 升 FAIL，堵住"零说明也能交付"
   const noteDir = path.join(D, '.note-strict');
@@ -573,9 +617,9 @@ async function main() {
   check('索引页', idx.status === 200 && idx.html.includes('产品') && idx.html.includes('订单支付'), '产品→功能两层');
 
   const flow = await get('/?class=program-flowchart&feature=shop');
-  // 抽屉是浮层，允许自己有滚动；正文区（图/文档/侧栏）不许出现独立滚动条。
+  // 抽屉与「N 个形状没交代」清单弹窗都是浮层，允许自己滚动；正文区（图/文档/侧栏）不许出现独立滚动条。
   // overflow-x / overflow-y 改名也算违规，别让改个属性名就绕过断言。
-  const flowBody = flow.html.replace(/\.drawer[^{]*\{[^}]*\}/g, '');
+  const flowBody = flow.html.replace(/\.drawer[^{]*\{[^}]*\}/g, '').replace(/\.ubmodal[^{]*\{[^}]*\}/g, '');
   const scrollRule = /overflow(?:-x|-y)?\s*:\s*(?:auto|scroll)/;
   check(
     '无内容区滚动条',
@@ -589,6 +633,21 @@ async function main() {
     '抽屉解释型文案已内置',
     flow.html.includes('这段在讲什么') && flow.html.includes('在流程里的位置') && flow.html.includes('起点标记') && flow.html.includes('结束标记'),
     '不是只报“没交代”'
+  );
+  check(
+    '未交代清单弹窗已内置',
+    flow.html.includes('fad-unbound-modal') && flow.html.includes('ubitem') && flow.html.includes('openUnboundList') && flow.html.includes('data-unbound'),
+    'list + item 弹窗，点 item 出详情抽屉'
+  );
+  check(
+    '未交代清单按全量形状生成',
+    flow.html.includes('"unbound"') && flow.html.includes('data.unbound'),
+    '服务端算出的全部未绑 id，页面照单全列'
+  );
+  check(
+    '无实现细节时明确写当前代码暂未实现',
+    flow.html.includes('当前代码暂未实现细节'),
+    '不再留“请去补”的橙色待办'
   );
   check(
     '长文本不撑破布局',
