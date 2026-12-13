@@ -8,14 +8,15 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { get as httpGet } from 'node:http';
+import { levelColor } from './text.mjs';
 
 /** 断言收集器：check() 打印并记录，results 供最后汇总。 */
 export function createChecker() {
   const results = [];
   const check = (name, ok, detail = '') => {
     results.push({ name, ok: Boolean(ok), detail });
-    const mark = ok ? '\x1b[32mPASS\x1b[0m' : '\x1b[31mFAIL\x1b[0m';
-    console.log(`  ${mark}  ${name.padEnd(34, ' ')} ${detail}`);
+    const level = ok ? 'PASS' : 'FAIL';
+    console.log(`  ${levelColor(level)}${level}\x1b[0m  ${name.padEnd(34, ' ')} ${detail}`);
   };
   return { check, results };
 }

@@ -30,7 +30,7 @@ import { createHash } from 'node:crypto';
 import { graphModel, bindingTable } from './lib/shapes/index.mjs';
 import { escapeHtml as esc } from './lib/html.mjs';
 import { badgeMode, shortDir, legendItems } from './lib/render.mjs';
-import { readJSON, isFile, dirsOf } from './lib/fs.mjs';
+import { readJSON, isFile, dirsOf, writeJSONSync } from './lib/fs.mjs';
 import { human } from './lib/time.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
@@ -1535,8 +1535,7 @@ function loadGlobal() {
 function saveGlobal(g) {
   if (args.ephemeral) return;
   try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(GLOBAL_FILE, JSON.stringify(g, null, 2) + '\n');
+    writeJSONSync(GLOBAL_FILE, g);
   } catch {}
 }
 

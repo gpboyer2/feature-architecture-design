@@ -9,9 +9,13 @@
  */
 
 import path from 'node:path';
-import { shapeIndex, bindGaps, parseMarks, stateDiagramIssues } from './lib/shapes/index.mjs';
-import { exists, readText, dirsOf } from './lib/fs.mjs';
+import { shapeIndex, bindGaps, parseMarks, stateDiagramIssues, flowchartNodes } from './lib/shapes/index.mjs';
+import { exists, readText, dirsOf, readJSON } from './lib/fs.mjs';
 import { parseArgs } from './lib/cli.mjs';
+import { levelColor, quotedStrings } from './lib/text.mjs';
+import { createReporter, summarize } from './lib/report.mjs';
+
+const { results, add, ok, warn, fail } = createReporter();
 
 const args = parseArgs(process.argv.slice(2), {
   defaults: { dir: '', root: '', strict: false },
@@ -32,12 +36,6 @@ const DIAGRAM_KINDS = [
   'erDiagram', 'journey', 'gantt', 'mindmap', 'timeline', 'quadrantChart', 'requirementDiagram',
   'C4Context', 'block-beta', 'sankey-beta', 'xychart-beta',
 ];
-
-const results = [];
-const add = (level, name, msg) => results.push({ level, name, msg });
-const ok = (n, m = '') => add('PASS', n, m);
-const warn = (n, m) => add('WARN', n, m);
-const fail = (n, m) => add('FAIL', n, m);
 
 // 1. manifest
 let spec = {};
@@ -113,6 +111,53 @@ for (const d of diagrams) {
     if (!/(异常|失败|错误|error|fail|reject)/i.test(src)) warn(d.label, '没看到异常/失败分支');
   }
   issues.length ? fail(d.label, issues.join('；')) : ok(d.label, `${kindHit} · ${body.split('\n').length} 行`);
+}
+
+// 2b. 技术实现链路图专用门禁：画布只说人话。
+//     用户明确诉求：技术实现链路图要的是「用<技术件>做<事>」（用 git 克隆、用 clang 分析函数、
+//     用 PICT 组合用例、用 gcov 采覆盖率），不是把某个类名/函数名（QtBuildRepair / AltRunner /
+//     UnitTestPipeline）贴在节点上——他不看代码，也看不懂。函数/接口/表的真实绑定放 @bind，
+//     只出现在抽屉「实现细节」，不上画布。
+//     画布节点出现类名/函数名 → FAIL；全程不标技术债 → WARN（有债的环节节点内写「债：…」）。
+{
+  const p = path.join(DIR, 'tech-pipeline.mmd');
+  const src = await readText(p);
+  if (src) {
+    const { nodes } = flowchartNodes(src);
+    // flowchartNodes 的 label 会在 60 字 / 括号处截断：长标签里 "(CMake) 之后的 QtBuildRepair"
+    // 就被截掉了，会漏网。按 Mermaid 官方语法，节点形状的文本都用双引号包住
+    // （id["…"] / id(["…"]) / id{"…"}，见 https://mermaid.js.org/syntax/flowchart.html），
+    // 所以再补一层：把画布上任意被引号包住的完整文本也取出来检查。
+    const texts = new Map();
+    for (const [id, label] of nodes) texts.set(`${id}\u0000${label}`, { id, label });
+    for (const label of quotedStrings(src)) texts.set(`?\u0000${label}`, { id: '画布文本', label });
+    // 类名/函数名的强特征：源文件后缀、反引号代码、函数调用写法、函数@路径:行，
+    // 或「首字母大写前缀 + 角色后缀」的标识符（XxxService / XxxPipeline / XxxRunner…）。
+    // 用角色后缀而不是"凡是驼峰都抓"，是为了不误伤 GitLab / JaCoCo / OpenAI / CMake / QTest 这类合法工具名。
+    const ROLE = '(Service|Pipeline|Controller|Dao|Repository|Scanner|Support|CodeGen|Publisher|Gateway|Generator|Runner|Repair|Catalog|Judge|Policy|Shape|Migration|Indicator|Guard|Paths|Refresh|Toolchain|Project|Client|Docx|Diagnosis|Builder|Manager|Handler|Factory|Resolver|Provider|Utils|Helper|Templates|Reporter|Context|Adapter|Listener|Scheduler|Dispatcher|Orchestrator|Coordinator|Mapper|Entity|Impl|Config|Language|Executor|Launcher|Parser|Reader|Writer|Printer|Renderer|Loader)';
+    const roleRe = new RegExp(`\\b[A-Z][A-Za-z0-9]*${ROLE}\\b`);
+    const TOOL_ALLOW = ['coverage.py']; // 合法工具名，别被 .py 后缀误伤
+    const offenders = new Set();
+    for (const { id, label } of texts.values()) {
+      let l = label;
+      for (const t of TOOL_ALLOW) l = l.split(t).join(' ');
+      const why = [];
+      if (/\.(java|py|cpp|cc|cxx|hpp|h|ts|js|vue|kt|go)\b/i.test(l)) why.push('源文件名');
+      if (/`[^`]+`/.test(label)) why.push('反引号代码');
+      if (/\b[A-Za-z_]\w*\s*\([^)]*\)/.test(l)) why.push('函数调用写法');
+      if (/\b\w+\s*@\s*[\w./-]+:\d+/.test(l)) why.push('函数@路径:行');
+      const ms = l.match(new RegExp(roleRe.source, 'g'));
+      if (ms) why.push(`类名/标识符「${[...new Set(ms)].join('/')}」`);
+      if (why.length) offenders.add(`${id}（${why.join('，')}）`);
+    }
+    if (offenders.size) {
+      fail('链路图说人话', `技术实现链路图的画布节点混入了类名/函数名，应写「用<技术件>做<事>」（如「用 clang 分析函数」「用 gcov 采覆盖率」），不要写 QtBuildRepair / AltRunner 这类代码标识：${[...offenders].join('；')}`);
+    } else {
+      ok('链路图说人话', `${nodes.size} 个节点均以「技术件+动作」表述，未出现类名/函数名`);
+    }
+    if (!/债/.test(src)) warn('链路图技术债', '技术实现链路图没标任何技术债；有债的环节应在节点内加「债：…」，并在架构文档「风险与技术债」一节列明');
+    else ok('链路图技术债', '已在节点/说明里标注技术债');
+  }
 }
 
 // 3. 架构文档
@@ -192,9 +237,7 @@ const md = await readText(mdPath);
 {
   // 证据包里的 root 就是源码根，用它把仓库相对路径解析成真实文件
   let ROOT = args.root ? path.resolve(args.root) : '';
-  const evidRaw = await readText(path.join(DIR, 'evidence', 'evidence.json'));
-  let evid = null;
-  try { evid = evidRaw ? JSON.parse(evidRaw) : null; } catch {}
+  const evid = await readJSON(path.join(DIR, 'evidence', 'evidence.json'), null);
   if (!ROOT && evid?.root) ROOT = path.resolve(evid.root);
   if (!ROOT) ROOT = process.cwd(); // 没有证据包（比如产品级目录）时按当前目录解析
 
@@ -245,12 +288,8 @@ const md = await readText(mdPath);
   }
   if (bindApis.size) {
     let routes = [];
-    const evid = await readText(path.join(DIR, 'evidence', 'evidence.json'));
-    if (evid) {
-      try {
-        routes = (JSON.parse(evid).routes || []).map((r) => `${r.method} ${r.path}`);
-      } catch {}
-    }
+    const evidRoutes = await readJSON(path.join(DIR, 'evidence', 'evidence.json'), null);
+    if (evidRoutes) routes = (evidRoutes.routes || []).map((r) => `${r.method} ${r.path}`);
     const text = md || '';
     const inFile = new Map();
     for (const pair of apiInFile) {
@@ -324,10 +363,8 @@ if (args.strict) {
 }
 
 // 输出
-const color = (l) => (l === 'PASS' ? '\x1b[32m' : l === 'WARN' ? '\x1b[33m' : '\x1b[31m');
 console.log(`\n体检：${DIR}  （${kind}）\n`);
-for (const r of results) console.log(`  ${color(r.level)}${r.level}\x1b[0m  ${r.name.padEnd(16, ' ')} ${r.msg}`);
-const fails = results.filter((r) => r.level === 'FAIL').length;
-const warns = results.filter((r) => r.level === 'WARN').length;
+for (const r of results) console.log(`  ${levelColor(r.level)}${r.level}\x1b[0m  ${r.name.padEnd(16, ' ')} ${r.msg}`);
+const { fails, warns } = summarize(results);
 console.log(`\n${fails ? '✘' : '✔'} 失败 ${fails} · 警告 ${warns}\n`);
 process.exit(fails ? 1 : 0);
