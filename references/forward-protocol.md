@@ -43,7 +43,7 @@ node <skill>/scripts/scaffold.mjs --dir docs/spec-arch --slug <slug> --title "<�
 
 ## 第 4 步：写程序流程图
 
-按 `templates/program-flowchart.mmd`：主流程一条线，判定带否决分支，终点标 `[结束：xxx]`，至少一条异常路径。每个形状都要写 `%% @note <id> "这一步做什么、产出什么、失败怎么办"`；正推没有代码，`@bind` 不强制，但职责说明不能省。
+按 `templates/program-flowchart.mmd`：主流程一条线，判定带否决分支，终点标 `[结束：xxx]`，至少一条异常路径。每个形状都要写 `%% @note <id> "这一步做什么、产出什么、失败怎么办"`；正推没有代码，但每个形状仍要写 `%% @bind <id> none="当前代码暂未实现细节：原因"`，缺一个 `validate` 直接 FAIL。
 
 判定节点优先对齐第 2 步的状态迁移条件，保持两图一致。
 

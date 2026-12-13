@@ -9,7 +9,7 @@
  */
 
 import path from 'node:path';
-import { shapeIndex, bindGaps, parseMarks } from './lib-shapes.mjs';
+import { shapeIndex, bindGaps, parseMarks, stateDiagramIssues } from './lib/shapes/index.mjs';
 import { exists, readText, dirsOf } from './lib/fs.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
@@ -105,16 +105,8 @@ for (const d of diagrams) {
   if (/[[\]{}()]|-->/.test(headerRest)) issues.push('图类型行混入了节点或连线，mermaid 要求它独占一行');
   if (/TODO|待补|待定|<!--|XXX/i.test(src)) issues.push('仍有占位符/TODO');
   if (d.needState) {
-    if (!/\[\*\]/.test(src)) issues.push('缺初态/终态 [*]');
-    if (!/-->/.test(src)) issues.push('没有任何迁移边');
-    const states = new Set((src.match(/^\s*\w[\w-]*\s*(?=-->)/gm) || []).map((s) => s.trim()));
-    if (states.size < 2) issues.push('状态少于 2 个');
-    // stateDiagram 的边标签里再出现冒号会直接解析失败（如 service.js:23）
-    const badEdge = src
-      .split('\n')
-      .filter((l) => l.includes('-->') && !l.trim().startsWith('%%'))
-      .filter((l) => (l.match(/:/g) || []).length > 1);
-    if (badEdge.length) issues.push(`边标签含多余冒号（会把 file:line 写进标签）→ ${badEdge[0].trim().slice(0, 50)}`);
+    // 状态图的结构检查（初/终态、迁移边、边标签冒号）收在 lib/shapes，validate 只汇总
+    issues.push(...stateDiagramIssues(src));
   }
   if (d.needDecision) {
     if (!/\{|\?/.test(src)) warn(d.label, '没看到判定节点（流程可能没写分支）');
@@ -128,10 +120,14 @@ const mdPath = path.join(DIR, 'architecture.md');
 const md = await readText(mdPath);
 
 // 0. 形状绑定与说明门禁：图里每一个形状都必须交代清楚它背后是什么、自己在流程里做什么
-//    @bind 在反推里是硬性要求；@note 是抽屉解释的来源，所有产物都应有，缺了先警告再交付前补齐。
+//    每个形状都必须有「实现细节」：真实的 @bind（接口/表/栈/函数），或显式 none="原因"（代码确实没有）。
+//    正推也一样：代码未落地就写 none="当前代码暂未实现细节：原因"，不许留空——缺一个就 FAIL。
+//    @note 是抽屉解释的来源，所有产物都应有，缺了先警告再交付前补齐。
 {
   const DIAGRAMS = ['program-flowchart.mmd', 'state-transition.mmd', 'user-flow.mmd', 'tech-pipeline.mmd'];
   let totalShapes = 0;
+  let realBound = 0;
+  let noneMarked = 0;
   const unbound = [];
   const partial = [];
   const dangling = [];
@@ -151,6 +147,10 @@ const md = await readText(mdPath);
       if (gaps.length) {
         if (gaps[0] === '没有任何 @bind') unbound.push(`${tag}.${id}`);
         else partial.push(`${tag}.${id}（${gaps.join('/')}）`);
+      } else if (n.binds && n.binds.none.length) {
+        noneMarked++;
+      } else {
+        realBound++;
       }
       if (!n.note) missingNotes.push(`${tag}.${id}`);
     }
@@ -160,23 +160,20 @@ const md = await readText(mdPath);
     for (const d of idx.conflicts) conflicts.push(`${tag}.${d.id}（${d.first} / ${d.second}）`);
     for (const d of idx.duplicateAliases) duplicateAliases.push(`${tag}.${d.id}（${d.first} / ${d.second}）`);
   }
-  // 反推有代码可回指，必须绑；正推代码还没写，绑不出来是正常的，不拦
-  const needBind = ['reverse', 'both'].includes(String(spec?.mode || 'forward'));
+  // 每个形状都要有实现细节：真实 @bind 或显式 none。正推/反推一个标准，不再对正推放行。
+  // 代码确实没有就写 none="当前代码暂未实现细节：原因"，让"没有"也是一条明确的交代，而不是空白。
   if (!totalShapes) {
     warn('形状绑定', '没找到任何形状节点（图可能没画）');
-  } else if (!needBind) {
-    const filled = unbound.length + partial.length;
-    ok('形状绑定', `正推产物（代码未落地），绑定不作强制${filled ? `；已绑 ${totalShapes - filled}/${totalShapes}` : ''}`);
   } else if (unbound.length || partial.length) {
     const head = [
-      `${unbound.length + partial.length}/${totalShapes} 个形状没交代`,
+      `${unbound.length + partial.length}/${totalShapes} 个形状没有实现细节`,
       `未绑 ${unbound.length} 个：${unbound.slice(0, 8).join('、')}${unbound.length > 8 ? ` 等` : ''}`,
       partial.length ? `绑了但不全 ${partial.length} 个：${partial.slice(0, 6).join('、')}` : '',
-      '每个形状都要写 %% @bind <id> api="..." table="..." stack="..." func="函数 @ 文件:行"；纯展示节点写 %% @bind <id> none="原因"',
+      '每个形状都要写 %% @bind <id> api="..." table="..." stack="..." func="函数 @ 文件:行"；代码确实没有的写 %% @bind <id> none="当前代码暂未实现细节：原因"',
     ].filter(Boolean);
     fail('形状绑定', head.join('；'));
   } else {
-    ok('形状绑定', `${totalShapes} 个形状全部交代清楚`);
+    ok('形状绑定', `${totalShapes} 个形状全部交代了实现细节（真实绑定 ${realBound} / 明确标注暂未实现 ${noneMarked}）`);
   }
   if (dangling.length) fail('形状绑定', `@bind 指向图里没有的形状：${[...new Set(dangling)].join('、')}`);
   if (missingNotes.length) {

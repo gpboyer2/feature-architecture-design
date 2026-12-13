@@ -16,6 +16,23 @@
 
 > 需要改核心能力，请先开 issue 说明目的，由维护者实现或授权后再提 PR。
 
+## 脚本分层（组件化约定）
+
+`scripts/` 分两层：**入口脚本**只做"读参数 → 编排 → 输出"，**公共逻辑一律放 `scripts/lib/`**，禁止在入口脚本里重复造轮子。
+
+| 模块 | 职责 |
+|---|---|
+| `lib/cli.mjs` | 命令行参数解析 |
+| `lib/fs.mjs` | 文件系统读写（exists / readText / readJSON / dirsOf / isFile） |
+| `lib/time.mjs` | 版本号 stamp / human |
+| `lib/html.mjs` | HTML 转义（escapeHtml / escapeAttr） |
+| `lib/text.mjs` | 文本处理（stripAnsi 等） |
+| `lib/render.mjs` | 渲染纯函数（badgeMode / shortDir / legendItems） |
+| `lib/shapes/` | Mermaid 解析与图模型（`parse.mjs` 解析、`graph.mjs` 图模型、`index.mjs` 对外 barrel） |
+| `lib/test-harness.mjs` | 自检通用件（断言、进程/端口、HTTP 轮询、起服务） |
+
+加新公共函数时：先看 `lib/` 有没有可复用的，没有就新建一个职责单一的模块并导出；**不要**在 `serve.mjs` / `selftest.mjs` 里再写第二份。跨文件复用的解析口径（如"未交代形状"）只允许有一个实现。
+
 ## commit 消息规范
 
 主题行格式：`type(scope): 一句话中文摘要`，其中 `type` ∈ `feat|fix|refactor|docs|chore|test|perf|build|ci|style`。

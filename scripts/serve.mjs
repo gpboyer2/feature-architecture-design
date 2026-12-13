@@ -27,7 +27,9 @@ import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 // 图源码的单一事实来源：门禁、抽屉、fixture 共用这一份解析，不再在浏览器里各解一遍
-import { graphModel, parseMarks } from './lib-shapes.mjs';
+import { graphModel, bindingTable } from './lib/shapes/index.mjs';
+import { escapeHtml as esc } from './lib/html.mjs';
+import { badgeMode, shortDir, legendItems } from './lib/render.mjs';
 import { readJSON, isFile, dirsOf } from './lib/fs.mjs';
 import { human } from './lib/time.mjs';
 import { parseArgs } from './lib/cli.mjs';
@@ -103,8 +105,6 @@ args.dirs.forEach(registerRoot);
 /** 当前请求的根与页面链接后缀（渲染是同步的，请求间不会串） */
 let ACTIVE_ROOT = ROOT;
 let ACTIVE_QS = '';
-
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** 描述一个产物目录；没有任何产物也没有 manifest 时返回 null */
 async function describe(dir, rel, parent) {
@@ -205,30 +205,6 @@ async function loadEvidence(dir) {
   }
 }
 
-/**
- * @bind / @note 的解析统一走 lib-shapes.parseMarks（门禁同一套），
- * 避免页面与体检对同一份注释有两种正则边界（行首/缩进）。
- * 这里只把 Map 转成浏览器侧习惯的普通对象。
- */
-function marksOf(src) {
-  const { binds, notes } = parseMarks(src);
-  const bindings = {};
-  for (const [id, kv] of binds) bindings[id] = kv;
-  const noteObj = {};
-  for (const [id, text] of notes) noteObj[id] = text;
-  return { bindings, notes: noteObj };
-}
-
-function badgeMode(mode) {
-  const map = {
-    forward: ['正推', '#0b7a53', '#e6f6ee'],
-    reverse: ['反推', '#8a4b00', '#fdf1e3'],
-    both: ['正推+反推', '#4b3fa8', '#eeecfb'],
-    unknown: ['未标注', '#5b6470', '#eef1f4'],
-  };
-  return map[mode] || map.unknown;
-}
-
 function chipsOf(node, cls, size) {
   return CLASSES.map((c) => {
     const present = Boolean(node.present[c.id]);
@@ -238,11 +214,6 @@ function chipsOf(node, cls, size) {
       c.label
     )}${esc(suffix)}</a>`;
   }).join('');
-}
-
-function shortDir(p) {
-  const parts = String(p).split('/').filter(Boolean);
-  return parts.length <= 3 ? String(p) : '…/' + parts.slice(-3).join('/');
 }
 
 function withQs(qs, fn) {
@@ -388,42 +359,6 @@ const SWATCH = {
   bold: '<svg viewBox="0 0 38 18" width="38" height="18"><line x1="1" y1="9" x2="30" y2="9" stroke="#4a4f55" stroke-width="2.6"/><path d="M27 3.8 L36 9 L27 14.2" fill="none" stroke="#4a4f55" stroke-width="2.6"/></svg>',
 };
 
-/**
- * 按图里实际出现的形状裁剪图例：没画的东西不解释，画了没登记就露馅。
- * 判形状只看源码语法，不看渲染结果。
- */
-function legendItems(classId, src) {
-  const t = String(src || '');
-  const flat = t.replace(/\(\[/g, '('); // 胶囊的 [ 不算矩形
-  const rectish = /[A-Za-z0-9_]\s*\[/.test(flat);
-  const out = [];
-  const add = (k, name, desc) => out.push({ k, name, desc });
-
-  if (classId === 'state-transition-diagram') {
-    if (/\[\*\]\s*-->/.test(t)) add('dot', '初态', '[*]，流程唯一的入口');
-    if (/-->\s*\[\*\]/.test(t)) add('final', '终态', '[*]，走到这里流程终结');
-    add('state', '状态', '能阻断或放行后续操作的里程碑，不是字段快照');
-    if (/-->/.test(t)) add('line', '迁移', '边上写「触发事件 / 守卫条件」，只写事件不合格');
-    if (/-\.->/.test(t)) add('dashed', '推断迁移', '没有代码或原文依据，只在 assumptions 里登记');
-    if (/^\s*note\b/m.test(t)) add('note', '约束说明', '写清不允许的迁移、超时或锁定规则');
-  } else if (classId === 'user-flow') {
-    if (/^\s*subgraph\b/m.test(t)) add('group', '页面 / 场景', '按用户所在界面圈定范围');
-    if (rectish) add('rect', '用户看到的元素', '节点写界面文案，不写接口名');
-    if (/-->/.test(t)) add('line', '用户动作', '边上写动词，例如「点击登录」');
-    if (/==>/.test(t)) add('bold', '关键成功路径', '主旅程，一条就够');
-    if (/-\.->/.test(t)) add('dashed', '推断衔接', '没有证据的补充路径');
-  } else {
-    if (/\(\[/.test(t)) add('capsule', '入口 / 出口', '([开始：…]) 与 ([结束：结局])，终点必须写明结局');
-    if (/\{/.test(t)) add('diamond', '判定', '每个判定都要有「否」分支，只画顺利路径不合格');
-    if (rectish) add('rect', '处理 / 系统返回', '失败、拒绝、提示语都画在这里');
-    if (/^\s*subgraph\b/m.test(t)) add('group', '范围分组', '按模块圈定，节点仍写业务语言');
-    if (/-->/.test(t)) add('line', '正常流转', '有代码或原文依据');
-    if (/-\.->/.test(t)) add('dashed', '推断流转', '无依据，虚线就是「待确认」的信号');
-    if (/==>/.test(t)) add('bold', '主成功路径', '强调关键链路');
-  }
-  return out;
-}
-
 function legendHtml(classId, src) {
   const items = legendItems(classId, src);
   if (!items.length) return '';
@@ -438,13 +373,14 @@ function legendHtml(classId, src) {
   return `<div class="legend"><span class="lg-h">图例 <span class="dim">· 静态展示；开「交互模式」后点图中任意一个形状，查它调的接口、表与函数</span></span>${cells}</div>`;
 }
 
-/** 单页视图里的图数据：与全量页同源（lib-shapes），保证抽屉在新标签页里照样能解释。 */
+/** 单页视图里的图数据：与全量页同源（lib/shapes），保证抽屉在新标签页里照样能解释。 */
 function focusBindJson(activeClass, src, node) {
-  const marks = marksOf(src);
+  const marks = bindingTable(src);
   return `<script type="application/json" id="bind-${activeClass}">${JSON.stringify({
     mode: (node.manifest && node.manifest.mode) || 'forward',
     bindings: marks.bindings,
     notes: marks.notes,
+    unbound: marks.unbound,
     evidence: node.evidence || null,
     graph: graphModel(src),
   }).replace(/<\/script/gi, '<\\/script')}</script>`;
@@ -515,13 +451,14 @@ function renderFeature(node, activeClass, port, focus = false) {
           <div class="canvas" data-canvas="${c.id}"><pre class="mermaid" id="mmd-${c.id}">${esc(src)}</pre></div>
           ${legendHtml(c.id, src)}
           <script type="application/json" id="bind-${c.id}">${JSON.stringify((() => {
-            const marks = marksOf(src);
+            const marks = bindingTable(src);
             return {
               mode: node.manifest.mode || 'forward',
               bindings: marks.bindings,
               notes: marks.notes,
+              unbound: marks.unbound,
               evidence: node.evidence || null,
-              // 服务端用 lib-shapes 算好的图结构，浏览器只读不算：单一事实来源
+              // 服务端用 lib/shapes 算好的图结构，浏览器只读不算：单一事实来源
               graph: graphModel(src),
             };
           })()).replace(/<\/script/gi, '<\\/script')}</script>
@@ -731,6 +668,23 @@ html[data-view="focus"] .focus-wrap .doc{max-width:none}
 .ub-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;background:#fff7ed;color:#b45309;border:1px solid #fed7aa}
 .ub-chip[hidden]{display:none}
 .ub-chip button{border:0;background:none;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit}
+/* 「N 个形状没交代」清单弹窗：list + item，点 item 再滑出右侧详情抽屉 */
+.ubmodal{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center}
+.ubmodal.open{display:flex}
+.ubmodal-mask{position:absolute;inset:0;background:rgba(20,25,22,.38)}
+.ubmodal-box{position:relative;width:540px;max-width:92vw;max-height:80vh;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(20,25,22,.28);display:flex;flex-direction:column;overflow:hidden}
+.ubmodal-box:focus{outline:none}
+.ubmodal-h{display:flex;align-items:center;gap:10px;padding:16px 18px 10px;border-bottom:1px solid var(--line)}
+.ubmodal-h h3{margin:0;font-size:15px;font-weight:650}
+.ubmodal-sub{margin:10px 18px 2px;color:var(--dim);font-size:12px;line-height:1.5}
+.ubmodal-b{overflow:auto;padding:6px 12px 16px}
+.ubitem{display:flex;align-items:center;gap:10px;width:calc(100% - 8px);text-align:left;font:inherit;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:7px 4px;cursor:pointer;transition:background .12s,border-color .12s}
+.ubitem:hover{background:#f4f7f4;border-color:#c7dccd}
+.ubitem:focus-visible{outline:2px solid #93b8a1;outline-offset:1px}
+.ubitem-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ubitem-main b{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.ubitem-main code{font-size:11px;color:var(--dim);background:#f2f4f1;border-radius:4px;padding:1px 5px;align-self:flex-start}
+.ubitem-go{flex:0 0 auto;font-size:12px;color:var(--accent);white-space:nowrap}
 .dw-v{flex:1;min-width:0;word-break:break-word}
 .dw-v code{background:#eef1ee;border-radius:4px;padding:1px 5px;font-size:11.5px}
 .dw-none{color:#6b6f64;font-size:12px;background:#fafaf8;border:1px dashed var(--line);border-radius:8px;padding:12px}
@@ -921,7 +875,7 @@ ${body}
     return '<div class="dw-row"><span class="dw-k">接口</span><span class="dw-v">' + html + '</span></div>';
   }
   /**
-   * 图结构只读服务端内嵌的 JSON（lib-shapes.graphModel 算好），浏览器端不再解析源码。
+   * 图结构只读服务端内嵌的 JSON（lib/shapes.graphModel 算好），浏览器端不再解析源码。
    * 门禁、抽屉、fixture 用同一份解析，杜绝"门禁 27 个形状、抽屉 17 个"的分裂。
    */
   function graphOf(pane){
@@ -985,8 +939,6 @@ ${body}
     var binds = data.bindings || {};
     var notes = data.notes || {};
     var ev = data.evidence;
-    // 和 validate 同一套标准：反推/正推+反推才强制绑形状，纯正推（代码未落地）不判不合格
-    var needBind = ['reverse', 'both'].includes(String(data.mode || 'forward'));
     var id = mmdId(g);
     var b = binds[id] || {};
     var label = nodeText(g) || nodeLabel(g);
@@ -1069,13 +1021,19 @@ ${body}
 
     var rows = apiRowHtml(b, ev) + rowHtml('表', b.table) + rowHtml('技术栈', b.stack) + rowHtml('关键函数', b.func);
 
+    // 「实现细节」这一段永远出现：有绑定就给接口/表/栈/函数，没有就说清为什么没有。
+    // 不再留“请去补”的橙色提示——用户要的是明确的现状，不是一句待办。
     if (rows){
-      html.push('<div class="dw-sec"><h4>实现细节</h4><div class="dw-node">' + rows + '</div></div>');
+      var gaps = bindGapsJs(b);
+      var gapHtml = gaps.length
+        ? '<div class="dw-missing">实现细节不完整，还缺：' + gaps.map(esc2).join('、') + '。补齐 <code>@bind</code>，或改用 <code>none="原因"</code> 说明为什么没有。</div>'
+        : '';
+      html.push('<div class="dw-sec"><h4>实现细节</h4><div class="dw-node">' + rows + gapHtml + '</div></div>');
+    } else if (b.none && b.none.length){
+      html.push('<div class="dw-sec"><h4>实现细节</h4><div class="dw-none">当前代码暂未实现细节：' +
+        b.none.map(esc2).join('；') + '</div></div>');
     } else {
-      var none = needBind
-        ? stepWord + '还没登记实现细节（接口 / 表 / 函数）。补的时候在 <code>' + esc2(pane.getAttribute('data-class')) + '</code> 对应文件里加一行 <code>%% @bind ' + esc2(id) + ' …</code>，纯展示节点写 <code>none="原因"</code>。'
-        : '代码还没落地，' + stepWord + '的接口 / 表 / 函数等实现细节暂未登记。';
-      html.push('<div class="dw-sec"><h4>实现细节</h4><div class="dw-none">' + none + '</div></div>');
+      html.push('<div class="dw-sec"><h4>实现细节</h4><div class="dw-none">当前代码暂未实现细节（未登记原因）：这个形状既没有 <code>@bind</code>，也没有写明 <code>none="原因"</code>。</div></div>');
     }
     // 函数定位：绑定里没写文件行，就从证据包里按同名 handler 反查，不猜
     var funcs = (b.func || []).slice();
@@ -1096,45 +1054,113 @@ ${body}
     }
     showDrawer(name, html.join(''));
   }
-  /** 判断一个形状算不算交代清楚：和 validate 用同一套标准 */
-  function bindOk(b){
-    if (!b) return false;
-    if (b.none && b.none.length) return true;
-    var has源 = (b.api && b.api.length) || (b.table && b.table.length);
-    return !!(has源 && b.stack && b.stack.length && b.func && b.func.length);
+  /** 缺哪几项（与 lib/shapes.bindGaps 同口径），用于抽屉里标“实现细节不全” */
+  function bindGapsJs(b){
+    if (!b) return ['没有任何 @bind'];
+    if (b.none && b.none.length) return [];
+    var g = [];
+    if (!((b.api && b.api.length) || (b.table && b.table.length))) g.push('接口/表');
+    if (!(b.stack && b.stack.length)) g.push('技术栈');
+    if (!(b.func && b.func.length)) g.push('关键函数');
+    return g;
   }
-  /** 没有绑定的形状打虚线并计数：一眼看到哪块没交代 */
+  /** 弹窗内可聚焦元素（可见、未禁用），用于 Tab 聚焦圈 */
+  function ubFocusables(root){
+    return Array.prototype.slice.call(root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+      .filter(function(el){ return !el.disabled && el.offsetParent !== null; });
+  }
+  /** 「N 个形状没交代」的清单弹窗：先列全，再点进详情 */
+  function ensureUnboundModal(){
+    var m = document.getElementById('fad-unbound-modal');
+    if (m) return m;
+    m = document.createElement('div');
+    m.id = 'fad-unbound-modal';
+    m.className = 'ubmodal';
+    m.innerHTML = '<div class="ubmodal-mask" data-act="ubmodal-close"></div>' +
+      '<div class="ubmodal-box" role="dialog" aria-modal="true" aria-labelledby="fad-unbound-title" tabindex="-1">' +
+        '<div class="ubmodal-h"><h3 id="fad-unbound-title">没交代的形状</h3>' +
+        '<button class="drawer-x" type="button" data-act="ubmodal-close" aria-label="关闭">×</button></div>' +
+        '<p class="ubmodal-sub" id="fad-unbound-sub"></p>' +
+        '<div class="ubmodal-b" id="fad-unbound-body"></div>' +
+      '</div>';
+    // 模态对话框：Tab / Shift+Tab 把焦点圈在框内，不许跑到后面的页面
+    m.addEventListener('keydown', function(ev){
+      if (ev.key !== 'Tab') return;
+      var f = ubFocusables(m.querySelector('.ubmodal-box'));
+      if (!f.length) return;
+      var first = f[0], last = f[f.length - 1];
+      if (ev.shiftKey && document.activeElement === first){ ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && document.activeElement === last){ ev.preventDefault(); first.focus(); }
+    });
+    document.body.appendChild(m);
+    return m;
+  }
+  function closeUnboundModal(){
+    var m = document.getElementById('fad-unbound-modal');
+    if (!m) return;
+    var wasOpen = m.classList.contains('open');
+    m.classList.remove('open');
+    // 关闭后焦点还给触发它的按钮（WAI-ARIA dialog 要求）
+    if (wasOpen && m.__invoker && document.body.contains(m.__invoker)) { try { m.__invoker.focus(); } catch (e) {} }
+  }
+  /** 把所有没交代的形状按 list + item 全量列出来；点某条 item 就滑出它自己的详情抽屉 */
+  function openUnboundList(pane, svg, items){
+    closeDrawer();
+    var m = ensureUnboundModal();
+    m.__invoker = document.activeElement;
+    document.getElementById('fad-unbound-title').textContent = items.length + ' 个形状没交代';
+    document.getElementById('fad-unbound-sub').textContent = '共 ' + items.length + ' 个形状还没有实现细节，点任意一条看它自己的实现细节';
+    var body = document.getElementById('fad-unbound-body');
+    body.innerHTML = items.map(function(it, i){
+      return '<button type="button" class="ubitem" data-i="' + i + '">' +
+        '<span class="ubitem-main"><b>' + esc2(it.label) + '</b><code>' + esc2(it.id) + '</code></span>' +
+        '<span class="ubitem-go">查看详情 →</span></button>';
+    }).join('');
+    Array.prototype.slice.call(body.querySelectorAll('.ubitem')).forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var it = items[Number(btn.getAttribute('data-i'))];
+        closeUnboundModal();
+        var modeBtn = pane.querySelector('[data-act="mode"]');
+        if (modeBtn && !pane.classList.contains('is-interactive')) modeBtn.click();
+        if (!it || !it.g){
+          showDrawer(it ? it.label : '形状', '<div class="dw-sec"><h4>实现细节</h4><div class="dw-none">当前代码暂未实现细节（这个形状在当前页面没有渲染出来，定位不到具体节点）。</div></div>');
+          return;
+        }
+        Array.prototype.slice.call(svg.querySelectorAll('g.node.lg-unbound')).forEach(function(x){ x.classList.remove('lg-off'); });
+        paintSingle(svg, it.g);
+        pane.__sel = it.g;
+        drawerForNode(pane, it.g);
+      });
+    });
+    m.classList.add('open');
+    // 打开后焦点进入对话框：优先落在第一条 item 上
+    var firstFocus = body.querySelector('.ubitem') || m.querySelector('.ubmodal-box');
+    if (firstFocus) { try { firstFocus.focus(); } catch (e) {} }
+  }
+  /** 没有绑定的形状打虚线并计数：一眼看到哪块没交代；点“看是哪些”弹全量清单 */
   function markUnbound(svg, pane){
     var data = bindData(pane) || {};
-    var binds = data.bindings || {};
-    var chipPre = pane.querySelector('[data-unbound]');
-    // 正推产物代码未落地，没绑定属正常：不标橙色虚线、不弹计数，和 validate 口径一致
-    if (!['reverse', 'both'].includes(String(data.mode || 'forward'))) {
-      if (chipPre) { chipPre.hidden = true; chipPre.innerHTML = ''; }
-      return;
-    }
-    var miss = [];
-    Array.prototype.slice.call(svg.querySelectorAll('g.node')).forEach(function(g){
-      if (!bindOk(binds[mmdId(g)])) { g.classList.add('lg-unbound'); miss.push(nodeLabel(g)); }
-    });
+    var graphNodes = (data.graph && data.graph.nodes) || {};
     var chip = pane.querySelector('[data-unbound]');
-    if (!chip) return;
-    if (!miss.length){ chip.hidden = true; chip.innerHTML = ''; return; }
-    chip.hidden = false;
-    chip.innerHTML = '<b>' + miss.length + ' 个形状没交代</b><button type="button">看是哪些</button>';
-    chip.querySelector('button').addEventListener('click', function(){
-      var btn = pane.querySelector('[data-act="mode"]');
-      if (btn && !pane.classList.contains('is-interactive')) btn.click();
-      var first = null;
-      Array.prototype.slice.call(svg.querySelectorAll('g.node.lg-unbound')).forEach(function(g){
-        g.classList.remove('lg-off'); if (!first) first = g;
-      });
-      if (first){
-        paintSingle(svg, first);
-        pane.__sel = first;
-        drawerForNode(pane, first);
-      }
+    var nodeById = {};
+    Array.prototype.slice.call(svg.querySelectorAll('g.node')).forEach(function(g){ nodeById[mmdId(g)] = g; });
+    var seen = {};
+    var items = [];
+    // 服务端 unbound 清单是唯一口径（lib/shapes 算出业务形状），保证与门禁、抽屉三者一致；
+    // 不再从 DOM 兜底——[ * ] 起止圆点、note 说明块等渲染产物不是业务形状，混进来会造成误报。
+    (data.unbound || []).forEach(function(id){
+      if (seen[id]) return;
+      seen[id] = true;
+      var g = nodeById[id] || null;
+      if (g) g.classList.add('lg-unbound');
+      var label = (graphNodes[id] && graphNodes[id] !== id) ? graphNodes[id] : (g ? nodeText(g) : id);
+      items.push({ id: id, g: g, label: label || id });
     });
+    if (!chip) return;
+    if (!items.length){ chip.hidden = true; chip.innerHTML = ''; return; }
+    chip.hidden = false;
+    chip.innerHTML = '<b>' + items.length + ' 个形状没交代</b><button type="button">看是哪些</button>';
+    chip.querySelector('button').addEventListener('click', function(){ openUnboundList(pane, svg, items); });
   }
   /** 只亮这一个节点，别的全压暗：点谁就看谁 */
   function paintSingle(svg, target){
@@ -1147,7 +1173,7 @@ ${body}
     });
   }
   document.addEventListener('keydown', function(ev){
-    if (ev.key === 'Escape') closeDrawer();
+    if (ev.key === 'Escape') { closeDrawer(); closeUnboundModal(); }
   });
 
   // ---- 图例 ↔ 图形：点图例亮同类，点图回指图例 ----
@@ -1256,6 +1282,7 @@ ${body}
     if (!btn) return;
     var act = btn.getAttribute('data-act');
     if (act === 'drawer-close'){ closeDrawer(); return; }
+    if (act === 'ubmodal-close'){ closeUnboundModal(); return; }
     if (act === 'focus'){
       var focusUrl = new URL(window.location.href);
       focusUrl.searchParams.set('focus', '1');
