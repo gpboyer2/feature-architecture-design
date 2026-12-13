@@ -68,7 +68,21 @@ if (prTitle && !/^(feat|fix|refactor|docs|chore|test|perf|build|ci|style)(\([^)]
   problems.push(`PR 标题不符合 Conventional Commits：${prTitle}`);
 }
 
-// 5) 外部贡献只允许插件/示例/文档（owner 与机器人不受限）
+// 4.1) 分支名规范：head 分支须为 <type>/<slug>（长驻分支与机器人分支免检）
+const NAMING_TYPES = ['feat', 'fix', 'refactor', 'docs', 'chore', 'test', 'perf', 'build', 'ci', 'style', 'hotfix', 'revert'];
+const LONG_LIVED = new Set(['main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'release', 'production', 'prod', 'gh-pages', 'next']);
+const BRANCH_RE = new RegExp(`^(${NAMING_TYPES.join('|')})/(?:\\d+-)?[a-z0-9]+(?:-[a-z0-9]+)*$`);
+if (headRef && !isBot && !isReleaseBot && !LONG_LIVED.has(headRef) && !labels.includes('allow-branch-name')) {
+  const desc = headRef.split('/').slice(1).join('/');
+  if (!BRANCH_RE.test(headRef)) {
+    problems.push(`分支名不符合规范：${headRef}（应为 <type>/<slug>，type ∈ ${NAMING_TYPES.join('/')}，slug 全小写 kebab，可带 issue 号前缀，如 feat/123-login-oauth）`);
+  } else if (desc.length < 2 || desc.length > 50) {
+    problems.push(`分支描述长度不合规：${headRef}（type/ 之后应为 2–50 个字符）`);
+  }
+}
+summary.push(`分支：${headRef || '(未知)'}`);
+
+// 6) 外部贡献只允许插件/示例/文档（owner 与机器人不受限）
 if (actor && actor !== owner && !isBot && !isReleaseBot) {
   const bad = changed.filter((f) => !/^(plugins\/|examples\/|docs\/)/.test(f));
   if (bad.length) {
