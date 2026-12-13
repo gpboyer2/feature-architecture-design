@@ -9,7 +9,7 @@
  */
 
 import path from 'node:path';
-import { shapeIndex, bindGaps, parseMarks } from './lib-shapes.mjs';
+import { shapeIndex, bindGaps, parseMarks, stateDiagramIssues } from './lib/shapes/index.mjs';
 import { exists, readText, dirsOf } from './lib/fs.mjs';
 import { parseArgs } from './lib/cli.mjs';
 
@@ -105,16 +105,8 @@ for (const d of diagrams) {
   if (/[[\]{}()]|-->/.test(headerRest)) issues.push('图类型行混入了节点或连线，mermaid 要求它独占一行');
   if (/TODO|待补|待定|<!--|XXX/i.test(src)) issues.push('仍有占位符/TODO');
   if (d.needState) {
-    if (!/\[\*\]/.test(src)) issues.push('缺初态/终态 [*]');
-    if (!/-->/.test(src)) issues.push('没有任何迁移边');
-    const states = new Set((src.match(/^\s*\w[\w-]*\s*(?=-->)/gm) || []).map((s) => s.trim()));
-    if (states.size < 2) issues.push('状态少于 2 个');
-    // stateDiagram 的边标签里再出现冒号会直接解析失败（如 service.js:23）
-    const badEdge = src
-      .split('\n')
-      .filter((l) => l.includes('-->') && !l.trim().startsWith('%%'))
-      .filter((l) => (l.match(/:/g) || []).length > 1);
-    if (badEdge.length) issues.push(`边标签含多余冒号（会把 file:line 写进标签）→ ${badEdge[0].trim().slice(0, 50)}`);
+    // 状态图的结构检查（初/终态、迁移边、边标签冒号）收在 lib/shapes，validate 只汇总
+    issues.push(...stateDiagramIssues(src));
   }
   if (d.needDecision) {
     if (!/\{|\?/.test(src)) warn(d.label, '没看到判定节点（流程可能没写分支）');

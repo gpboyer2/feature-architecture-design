@@ -11,117 +11,31 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
-import { get as httpGet } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { graphModel, shapeIndex, unboundIds } from './lib-shapes.mjs';
+import { graphModel, shapeIndex, unboundIds } from './lib/shapes/index.mjs';
 import { exists } from './lib/fs.mjs';
+import { stripAnsi } from './lib/text.mjs';
+import {
+  createChecker,
+  copyInto,
+  runNode,
+  freePort,
+  fetchJsonReady,
+  waitForExit,
+  startServe,
+} from './lib/test-harness.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL = path.resolve(__dirname, '..');
 const EXAMPLE = path.join(SKILL, 'examples', 'order-payment');
 const EXPECTED = path.join(EXAMPLE, 'expected', 'shop');
+const SERVE = path.join(SKILL, 'scripts', 'serve.mjs');
 
 const argv = process.argv.slice(2);
 const KEEP = argv.includes('--keep');
 const OPEN = argv.includes('--open');
 
-const results = [];
-const check = (name, ok, detail = '') => {
-  results.push({ name, ok: Boolean(ok), detail });
-  const mark = ok ? '\x1b[32mPASS\x1b[0m' : '\x1b[31mFAIL\x1b[0m';
-  console.log(`  ${mark}  ${name.padEnd(34, ' ')} ${detail}`);
-};
-
-async function copyInto(src, dest) {
-  await fs.mkdir(dest, { recursive: true });
-  for (const e of await fs.readdir(src, { withFileTypes: true })) {
-    const s = path.join(src, e.name);
-    const d = path.join(dest, e.name);
-    if (e.isDirectory()) await copyInto(s, d);
-    else await fs.copyFile(s, d);
-  }
-}
-
-function runNode(args, opts = {}) {
-  return spawnSync(process.execPath, args, { encoding: 'utf8', ...opts });
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const port = srv.address().port;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
-function getJsonOnce(url) {
-  return new Promise((resolve, reject) => {
-    // agent:false：换绑会关闭旧实例，绝不能复用旧连接池里的 keep-alive 套接字。
-    const req = httpGet(url, { agent: false }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => { body += chunk; });
-      res.on('end', () => {
-        if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`HTTP ${res.statusCode}`));
-        try { resolve(JSON.parse(body)); } catch (err) { reject(err); }
-      });
-    });
-    req.setTimeout(1000, () => req.destroy(new Error('请求超时')));
-    req.on('error', reject);
-  });
-}
-
-async function fetchJsonReady(url, accept = () => true, attempts = 30) {
-  let lastError;
-  for (let i = 0; i < attempts; i++) {
-    try {
-      const json = await getJsonOnce(url);
-      if (accept(json)) return json;
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`等待 JSON 接口就绪失败：${url}${lastError ? `（${lastError.message}）` : ''}`);
-}
-
-function waitForExit(proc, timeout = 4000) {
-  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => { proc.off('exit', done); resolve(false); }, timeout);
-    function done() { clearTimeout(timer); resolve(true); }
-    proc.once('exit', done);
-  });
-}
-
-function startServe(dir, { host = '0.0.0.0', port = 0 } = {}) {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [path.join(SKILL, 'scripts', 'serve.mjs'), '--dir', dir, '--port', String(port), '--host', host, '--ephemeral', '--no-adopt'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let buf = '';
-    const timer = setTimeout(() => reject(new Error(`serve 启动超时\n${buf}`)), 10000);
-    const onData = (d) => {
-      buf += d.toString();
-      const m = buf.match(/http:\/\/127\.0\.0\.1:(\d+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve({ proc, port: Number(m[1]), log: () => buf });
-      }
-    };
-    proc.stdout.on('data', onData);
-    proc.stderr.on('data', onData);
-    proc.on('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`serve 提前退出（code=${code}）\n${buf}`));
-    });
-  });
-}
+const { check, results } = createChecker();
 
 async function main() {
   console.log(`\n自检：${SKILL}\n`);
@@ -399,13 +313,12 @@ async function main() {
     const p = path.join(dir, file);
     await fs.writeFile(p, fn(await fs.readFile(p, 'utf8')));
   };
-  // validate 的输出带 ANSI 颜色，断言前先剥掉，否则 WARN/FAIL 后面隔着转义码匹配不上
-  const plainOut = (s) => String(s || '').replace(/\x1b\[[0-9;]*m/g, '');
+  // validate 的输出带 ANSI 颜色，断言前先剥掉（stripAnsi），否则 WARN/FAIL 后面隔着转义码匹配不上
 
   const noteMissDir = await copyExport('.note-missing');
   await editFile(noteMissDir, 'program-flowchart.mmd', (s) => s.split('\n').filter((l) => !/^%%\s*@note\s+C\b/.test(l)).join('\n'));
   const vNoteMiss = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteMissDir]);
-  const vNoteMissOut = plainOut(vNoteMiss.stdout);
+  const vNoteMissOut = stripAnsi(vNoteMiss.stdout);
   check(
     '缺 @note 只警告不误杀',
     vNoteMiss.status === 0 && /WARN\s+形状说明/.test(vNoteMissOut),
@@ -416,7 +329,7 @@ async function main() {
   const noteGhostDir = await copyExport('.note-ghost');
   await editFile(noteGhostDir, 'program-flowchart.mmd', (s) => s + '\n%% @note GHOST "指向了不存在的形状"\n');
   const vNoteGhost = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteGhostDir]);
-  const vNoteGhostOut = plainOut(vNoteGhost.stdout);
+  const vNoteGhostOut = stripAnsi(vNoteGhost.stdout);
   check(
     '悬空 @note 必须 FAIL',
     vNoteGhost.status !== 0 && /FAIL\s+形状说明/.test(vNoteGhostOut),
@@ -427,7 +340,7 @@ async function main() {
   const dupNoteDir = await copyExport('.note-dup');
   await editFile(dupNoteDir, 'program-flowchart.mmd', (s) => s + '\n%% @note C "又写了一条说明"\n');
   const vDupNote = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', dupNoteDir]);
-  const vDupNoteOut = plainOut(vDupNote.stdout);
+  const vDupNoteOut = stripAnsi(vDupNote.stdout);
   check(
     '同一形状重复 @note 必须 FAIL',
     vDupNote.status !== 0 && /FAIL\s+形状说明/.test(vDupNoteOut),
@@ -438,7 +351,7 @@ async function main() {
   const dupAliasDir = await copyExport('.state-dup');
   await editFile(dupAliasDir, 'state-transition.mmd', (s) => s.replace('  state "空闲" as Idle', '  state "空闲" as Idle\n  state "另一个空闲" as Idle'));
   const vDupAlias = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', dupAliasDir]);
-  const vDupAliasOut = plainOut(vDupAlias.stdout);
+  const vDupAliasOut = stripAnsi(vDupAlias.stdout);
   check(
     '状态 id 重复声明必须 FAIL',
     vDupAlias.status !== 0 && /FAIL\s+节点命名/.test(vDupAliasOut),
@@ -449,7 +362,7 @@ async function main() {
   const labelClashDir = await copyExport('.label-clash');
   await editFile(labelClashDir, 'program-flowchart.mmd', (s) => s.replace('  B -- 是 --> C{"行数超过 10 万?"}', '  B -- 是 --> C{"行数超过 10 万?"}\n  C{"另一个判定"}'));
   const vLabelClash = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', labelClashDir]);
-  const vLabelClashOut = plainOut(vLabelClash.stdout);
+  const vLabelClashOut = stripAnsi(vLabelClash.stdout);
   check(
     '同一 id 两个标签必须 FAIL',
     vLabelClash.status !== 0 && /FAIL\s+节点命名/.test(vLabelClashOut),
@@ -471,11 +384,11 @@ async function main() {
   badSpec.mode = 'reverse';
   await fs.writeFile(path.join(badDir, 'spec.json'), JSON.stringify(badSpec, null, 2) + '\n');
   const v5 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', badDir]);
-  const v5out = plainOut(v5.stdout);
+  const v5out = stripAnsi(v5.stdout);
   // 5.2 正推（代码没落地）也必须逐形状写明实现细节：显式 none 才算数。
   //     export 本身就是正推 + 全量 none，应通过；把 @bind 全删掉就必须 FAIL。
   const fwdOk = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', path.join(D, 'export')]);
-  const fwdOkOut = plainOut(fwdOk.stdout);
+  const fwdOkOut = stripAnsi(fwdOk.stdout);
   check(
     '正推逐形状写 none 视为已交代',
     fwdOk.status === 0 && /全部交代了实现细节/.test(fwdOkOut),
@@ -493,7 +406,7 @@ async function main() {
     await fs.writeFile(path.join(fwdDir, f), t.split('\n').filter((l) => !/^%%\s*@bind/.test(l)).join('\n'));
   }
   const v6 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', fwdDir]);
-  const v6out = plainOut(v6.stdout);
+  const v6out = stripAnsi(v6.stdout);
   check(
     '正推缺实现细节也必须 FAIL',
     v6.status !== 0 && /FAIL\s+形状绑定/.test(v6out) && /没有实现细节/.test(v6out),
@@ -545,9 +458,9 @@ async function main() {
     await fs.writeFile(p, t.split('\n').filter((l) => !/^\s*%%\s*@note\b/.test(l)).join('\n'));
   }
   const v7 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteDir]);
-  const v7out = plainOut(v7.stdout);
+  const v7out = stripAnsi(v7.stdout);
   const v8 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', noteDir, '--strict']);
-  const v8out = plainOut(v8.stdout);
+  const v8out = stripAnsi(v8.stdout);
   check(
     '--strict 把缺 @note 升为 FAIL',
     v7.status === 0 && /WARN\s+形状说明/.test(v7out) && v8.status !== 0 && /FAIL\s+形状说明/.test(v8out),
@@ -562,9 +475,9 @@ async function main() {
     s + '\n%% @bind Z1 api="POST /api/does-not-exist" table="t" stack="s" func="f @ x:1"\n'
   );
   const ga1 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', ghostApiDir]);
-  const ga1out = plainOut(ga1.stdout);
+  const ga1out = stripAnsi(ga1.stdout);
   const ga2 = runNode([path.join(SKILL, 'scripts', 'validate.mjs'), '--dir', ghostApiDir, '--strict']);
-  const ga2out = plainOut(ga2.stdout);
+  const ga2out = stripAnsi(ga2.stdout);
   check(
     '--strict 覆盖反幻觉接口 WARN',
     ga1.status === 0 && /WARN\s+图例绑定/.test(ga1out) && ga2.status !== 0 && /FAIL\s+图例绑定/.test(ga2out),
@@ -578,13 +491,13 @@ async function main() {
   // 5b. host 覆盖必须是行为测试：回环实例收到全网卡请求时，不能静默复用。
   //     随机端口 + ephemeral，只操作本次启动的进程，不碰用户的持久服务账本。
   const swapPort = await freePort();
-  const loopback = await startServe(D, { host: '127.0.0.1', port: swapPort });
+  const loopback = await startServe(SERVE, D, { host: '127.0.0.1', port: swapPort });
   let replacement = null;
   let swapOk = false;
   let swapDetail = '';
   try {
     const before = await fetchJsonReady(`http://127.0.0.1:${swapPort}/api/index.json`);
-    replacement = await startServe(D, { host: '0.0.0.0', port: swapPort });
+    replacement = await startServe(SERVE, D, { host: '0.0.0.0', port: swapPort });
     const after = await fetchJsonReady(
       `http://127.0.0.1:${swapPort}/api/index.json`,
       (json) => json.host === '0.0.0.0' && json.pid === replacement.proc.pid
@@ -599,7 +512,7 @@ async function main() {
   check('监听范围盖不住时替换旧实例', swapOk, swapDetail);
 
   // 6. 起服务并抓页面
-  const { proc, port, log } = await startServe(D);
+  const { proc, port, log } = await startServe(SERVE, D);
   const base = `http://127.0.0.1:${port}`;
 
   // 端口复用：同一个目录再启一次，必须认出已有实例而不是占新端口

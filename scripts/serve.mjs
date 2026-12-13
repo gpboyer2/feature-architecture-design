@@ -27,7 +27,9 @@ import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 // 图源码的单一事实来源：门禁、抽屉、fixture 共用这一份解析，不再在浏览器里各解一遍
-import { graphModel, parseMarks, unboundIds } from './lib-shapes.mjs';
+import { graphModel, bindingTable } from './lib/shapes/index.mjs';
+import { escapeHtml as esc } from './lib/html.mjs';
+import { badgeMode, shortDir, legendItems } from './lib/render.mjs';
 import { readJSON, isFile, dirsOf } from './lib/fs.mjs';
 import { human } from './lib/time.mjs';
 import { parseArgs } from './lib/cli.mjs';
@@ -103,8 +105,6 @@ args.dirs.forEach(registerRoot);
 /** 当前请求的根与页面链接后缀（渲染是同步的，请求间不会串） */
 let ACTIVE_ROOT = ROOT;
 let ACTIVE_QS = '';
-
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** 描述一个产物目录；没有任何产物也没有 manifest 时返回 null */
 async function describe(dir, rel, parent) {
@@ -205,31 +205,6 @@ async function loadEvidence(dir) {
   }
 }
 
-/**
- * @bind / @note 的解析统一走 lib-shapes.parseMarks（门禁同一套），
- * 避免页面与体检对同一份注释有两种正则边界（行首/缩进）。
- * 这里只把 Map 转成浏览器侧习惯的普通对象。
- */
-function marksOf(src) {
-  const { binds, notes } = parseMarks(src);
-  const bindings = {};
-  for (const [id, kv] of binds) bindings[id] = kv;
-  const noteObj = {};
-  for (const [id, text] of notes) noteObj[id] = text;
-  // 没交代实现细节的形状，服务端一次算清：页面「N 个形状没交代」的清单直接用它，保证不漏
-  return { bindings, notes: noteObj, unbound: unboundIds(src) };
-}
-
-function badgeMode(mode) {
-  const map = {
-    forward: ['正推', '#0b7a53', '#e6f6ee'],
-    reverse: ['反推', '#8a4b00', '#fdf1e3'],
-    both: ['正推+反推', '#4b3fa8', '#eeecfb'],
-    unknown: ['未标注', '#5b6470', '#eef1f4'],
-  };
-  return map[mode] || map.unknown;
-}
-
 function chipsOf(node, cls, size) {
   return CLASSES.map((c) => {
     const present = Boolean(node.present[c.id]);
@@ -239,11 +214,6 @@ function chipsOf(node, cls, size) {
       c.label
     )}${esc(suffix)}</a>`;
   }).join('');
-}
-
-function shortDir(p) {
-  const parts = String(p).split('/').filter(Boolean);
-  return parts.length <= 3 ? String(p) : '…/' + parts.slice(-3).join('/');
 }
 
 function withQs(qs, fn) {
@@ -389,42 +359,6 @@ const SWATCH = {
   bold: '<svg viewBox="0 0 38 18" width="38" height="18"><line x1="1" y1="9" x2="30" y2="9" stroke="#4a4f55" stroke-width="2.6"/><path d="M27 3.8 L36 9 L27 14.2" fill="none" stroke="#4a4f55" stroke-width="2.6"/></svg>',
 };
 
-/**
- * 按图里实际出现的形状裁剪图例：没画的东西不解释，画了没登记就露馅。
- * 判形状只看源码语法，不看渲染结果。
- */
-function legendItems(classId, src) {
-  const t = String(src || '');
-  const flat = t.replace(/\(\[/g, '('); // 胶囊的 [ 不算矩形
-  const rectish = /[A-Za-z0-9_]\s*\[/.test(flat);
-  const out = [];
-  const add = (k, name, desc) => out.push({ k, name, desc });
-
-  if (classId === 'state-transition-diagram') {
-    if (/\[\*\]\s*-->/.test(t)) add('dot', '初态', '[*]，流程唯一的入口');
-    if (/-->\s*\[\*\]/.test(t)) add('final', '终态', '[*]，走到这里流程终结');
-    add('state', '状态', '能阻断或放行后续操作的里程碑，不是字段快照');
-    if (/-->/.test(t)) add('line', '迁移', '边上写「触发事件 / 守卫条件」，只写事件不合格');
-    if (/-\.->/.test(t)) add('dashed', '推断迁移', '没有代码或原文依据，只在 assumptions 里登记');
-    if (/^\s*note\b/m.test(t)) add('note', '约束说明', '写清不允许的迁移、超时或锁定规则');
-  } else if (classId === 'user-flow') {
-    if (/^\s*subgraph\b/m.test(t)) add('group', '页面 / 场景', '按用户所在界面圈定范围');
-    if (rectish) add('rect', '用户看到的元素', '节点写界面文案，不写接口名');
-    if (/-->/.test(t)) add('line', '用户动作', '边上写动词，例如「点击登录」');
-    if (/==>/.test(t)) add('bold', '关键成功路径', '主旅程，一条就够');
-    if (/-\.->/.test(t)) add('dashed', '推断衔接', '没有证据的补充路径');
-  } else {
-    if (/\(\[/.test(t)) add('capsule', '入口 / 出口', '([开始：…]) 与 ([结束：结局])，终点必须写明结局');
-    if (/\{/.test(t)) add('diamond', '判定', '每个判定都要有「否」分支，只画顺利路径不合格');
-    if (rectish) add('rect', '处理 / 系统返回', '失败、拒绝、提示语都画在这里');
-    if (/^\s*subgraph\b/m.test(t)) add('group', '范围分组', '按模块圈定，节点仍写业务语言');
-    if (/-->/.test(t)) add('line', '正常流转', '有代码或原文依据');
-    if (/-\.->/.test(t)) add('dashed', '推断流转', '无依据，虚线就是「待确认」的信号');
-    if (/==>/.test(t)) add('bold', '主成功路径', '强调关键链路');
-  }
-  return out;
-}
-
 function legendHtml(classId, src) {
   const items = legendItems(classId, src);
   if (!items.length) return '';
@@ -439,9 +373,9 @@ function legendHtml(classId, src) {
   return `<div class="legend"><span class="lg-h">图例 <span class="dim">· 静态展示；开「交互模式」后点图中任意一个形状，查它调的接口、表与函数</span></span>${cells}</div>`;
 }
 
-/** 单页视图里的图数据：与全量页同源（lib-shapes），保证抽屉在新标签页里照样能解释。 */
+/** 单页视图里的图数据：与全量页同源（lib/shapes），保证抽屉在新标签页里照样能解释。 */
 function focusBindJson(activeClass, src, node) {
-  const marks = marksOf(src);
+  const marks = bindingTable(src);
   return `<script type="application/json" id="bind-${activeClass}">${JSON.stringify({
     mode: (node.manifest && node.manifest.mode) || 'forward',
     bindings: marks.bindings,
@@ -517,14 +451,14 @@ function renderFeature(node, activeClass, port, focus = false) {
           <div class="canvas" data-canvas="${c.id}"><pre class="mermaid" id="mmd-${c.id}">${esc(src)}</pre></div>
           ${legendHtml(c.id, src)}
           <script type="application/json" id="bind-${c.id}">${JSON.stringify((() => {
-            const marks = marksOf(src);
+            const marks = bindingTable(src);
             return {
               mode: node.manifest.mode || 'forward',
               bindings: marks.bindings,
               notes: marks.notes,
               unbound: marks.unbound,
               evidence: node.evidence || null,
-              // 服务端用 lib-shapes 算好的图结构，浏览器只读不算：单一事实来源
+              // 服务端用 lib/shapes 算好的图结构，浏览器只读不算：单一事实来源
               graph: graphModel(src),
             };
           })()).replace(/<\/script/gi, '<\\/script')}</script>
@@ -941,7 +875,7 @@ ${body}
     return '<div class="dw-row"><span class="dw-k">接口</span><span class="dw-v">' + html + '</span></div>';
   }
   /**
-   * 图结构只读服务端内嵌的 JSON（lib-shapes.graphModel 算好），浏览器端不再解析源码。
+   * 图结构只读服务端内嵌的 JSON（lib/shapes.graphModel 算好），浏览器端不再解析源码。
    * 门禁、抽屉、fixture 用同一份解析，杜绝"门禁 27 个形状、抽屉 17 个"的分裂。
    */
   function graphOf(pane){
@@ -1120,7 +1054,7 @@ ${body}
     }
     showDrawer(name, html.join(''));
   }
-  /** 缺哪几项（与 lib-shapes.bindGaps 同口径），用于抽屉里标“实现细节不全” */
+  /** 缺哪几项（与 lib/shapes.bindGaps 同口径），用于抽屉里标“实现细节不全” */
   function bindGapsJs(b){
     if (!b) return ['没有任何 @bind'];
     if (b.none && b.none.length) return [];
@@ -1212,7 +1146,7 @@ ${body}
     Array.prototype.slice.call(svg.querySelectorAll('g.node')).forEach(function(g){ nodeById[mmdId(g)] = g; });
     var seen = {};
     var items = [];
-    // 服务端 unbound 清单是唯一口径（lib-shapes 算出业务形状），保证与门禁、抽屉三者一致；
+    // 服务端 unbound 清单是唯一口径（lib/shapes 算出业务形状），保证与门禁、抽屉三者一致；
     // 不再从 DOM 兜底——[ * ] 起止圆点、note 说明块等渲染产物不是业务形状，混进来会造成误报。
     (data.unbound || []).forEach(function(id){
       if (seen[id]) return;
