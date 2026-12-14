@@ -2,6 +2,7 @@
  * 渲染层的纯函数（无副作用、不读文件）：模式徽章、目录缩写、图例裁剪。
  * serve 只负责拼页面，这些"算数据"的逻辑放这里，便于单独复用与测试。
  */
+import { flowchartNodes } from './shapes/index.mjs';
 
 /** 产物模式 → [文案, 前景色, 背景色] */
 export function badgeMode(mode) {
@@ -46,7 +47,7 @@ export function legendItems(classId, src) {
     if (/-\.->/.test(t)) add('dashed', '推断衔接', '没有证据的补充路径');
   } else {
     if (/\(\[/.test(t)) add('capsule', '入口 / 出口', '([开始：…]) 与 ([结束：结局])，终点必须写明结局');
-    if (/\{/.test(t)) add('diamond', '判定', '每个判定都要有「否」分支，只画顺利路径不合格');
+    if ([...flowchartNodes(t).shapes.values()].includes('diamond')) add('diamond', '判定', '每个判定都要有「否」分支，只画顺利路径不合格');
     if (rectish) add('rect', '处理 / 系统返回', '失败、拒绝、提示语都画在这里');
     if (/^\s*subgraph\b/m.test(t)) add('group', '范围分组', '按模块圈定，节点仍写业务语言');
     if (/-->/.test(t)) add('line', '正常流转', '有代码或原文依据');

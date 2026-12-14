@@ -14,6 +14,7 @@ export {
   unboundIds,
   bindingTable,
   stateDiagramIssues,
+  decisionNodeIds,
 } from './parse.mjs';
 
 export { graphModel } from './graph.mjs';

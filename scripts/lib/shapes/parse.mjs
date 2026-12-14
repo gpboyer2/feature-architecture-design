@@ -8,6 +8,20 @@
 
 const SHAPE_HEAD = '(\\[\\[|\\[\\(|\\[\\/|\\(\\[|\\(\\(|\\{\\{|\\[|\\(|\\{)';
 
+/** Mermaid 开括号 → 形状语义；解析层统一识别，门禁与图例不再各写一套正则。 */
+function shapeKindOf(open) {
+  if (open === '{') return 'diamond';
+  if (open === '{{') return 'hexagon';
+  if (open === '([') return 'capsule';
+  if (open === '[[') return 'subroutine';
+  if (open === '[(') return 'cylinder';
+  if (open === '[/') return 'parallelogram';
+  if (open === '((') return 'circle';
+  if (open === '[') return 'rect';
+  if (open === '(') return 'round';
+  return 'rect';
+}
+
 /** flowchart / graph 的节点定义：行首 id + 形状开括号，或箭头后紧跟的定义 */
 export function flowchartNodes(src) {
   const out = new Map();
@@ -26,16 +40,20 @@ export function flowchartNodes(src) {
       // 形状后面的标签：到配对的闭括号为止（够用即可，取到 ] 或 ) 前）
       const rest = t.slice(m.index + m[0].length);
       const label = cleanLabel((rest.match(/^["']?([^\]\)\}\|"]{0,60})/) || [, ''])[1]);
-      defs.push({ id, label });
+      const open = m[0].slice(id.length).trim();
+      defs.push({ id, label, shape: shapeKindOf(open) });
     }
   }
+  const shapes = new Map();
   for (const d of defs) {
-    if (!out.has(d.id)) out.set(d.id, d.label);
-    else if (d.label && out.get(d.id) && d.label !== out.get(d.id)) {
+    if (!out.has(d.id)) {
+      out.set(d.id, d.label);
+      shapes.set(d.id, d.shape);
+    } else if (d.label && out.get(d.id) && d.label !== out.get(d.id)) {
       conflicts.push({ id: d.id, first: out.get(d.id), second: d.label });
     }
   }
-  return { nodes: out, conflicts };
+  return { nodes: out, conflicts, shapes };
 }
 
 /** stateDiagram-v2 的状态名（排除 [*]） */
@@ -120,12 +138,16 @@ export function parseMarks(src) {
 /** 返回 Map<id, {label, note, binds:{api:[],table:[],stack:[],func:[],none:[]}}> */
 export function shapeIndex(src) {
   const kind = diagramKind(src);
-  const parsed = kind === 'state' ? stateNodes(src) : kind === 'flow' ? flowchartNodes(src) : { nodes: new Map(), conflicts: [], duplicateAliases: [] };
+  const parsed = kind === 'state'
+    ? stateNodes(src)
+    : kind === 'flow'
+      ? flowchartNodes(src)
+      : { nodes: new Map(), conflicts: [], duplicateAliases: [], shapes: new Map() };
   const nodes = parsed.nodes;
   const { binds, notes, duplicateNotes } = parseMarks(src);
   const out = new Map();
   for (const [id, label] of nodes) {
-    out.set(id, { label, note: notes.get(id) || '', binds: binds.get(id) || null });
+    out.set(id, { label, note: notes.get(id) || '', binds: binds.get(id) || null, shape: (parsed.shapes || new Map()).get(id) || 'rect' });
   }
   // @bind / @note 指向了图里不存在的 id：单独暴露，validate 要报
   const dangling = [...binds.keys()].filter((k) => !nodes.has(k));
@@ -141,6 +163,13 @@ export function shapeIndex(src) {
     conflicts: parsed.conflicts || [],
     duplicateAliases: parsed.duplicateAliases || [],
   };
+}
+
+/** 流程图里所有判定菱形节点的 id：源码识别，validate 与图例共用这一份。 */
+export function decisionNodeIds(src) {
+  if (diagramKind(src) !== 'flow') return new Set();
+  const { shapes } = flowchartNodes(src);
+  return new Set([...shapes].filter(([, kind]) => kind === 'diamond').map(([id]) => id));
 }
 
 /** 一个节点是否算"交代清楚了"：要么 none，要么 stack+func 齐全 */

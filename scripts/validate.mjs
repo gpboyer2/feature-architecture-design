@@ -175,6 +175,8 @@ const md = await readText(mdPath);
   let noneMarked = 0;
   const unbound = [];
   const partial = [];
+  const diamondNone = [];
+  const lazyJudges = [];
   const dangling = [];
   const missingNotes = [];
   const danglingNotes = [];
@@ -193,6 +195,19 @@ const md = await readText(mdPath);
         if (gaps[0] === '没有任何 @bind') unbound.push(`${tag}.${id}`);
         else partial.push(`${tag}.${id}（${gaps.join('/')}）`);
       } else if (n.binds && n.binds.none.length) {
+        // 判定菱形在代码里一定有 if/分支：只有 none、连 func/stack 都没有，就是拿 none 糊弄。
+        const isDiamond = n.shape === 'diamond';
+        if (
+          isDiamond &&
+          !n.binds.func.length &&
+          !n.binds.stack.length &&
+          n.binds.none.some((t) => !/当前代码暂未实现细节/.test(t))
+        ) {
+          diamondNone.push(`${tag}.${id}`);
+        }
+        if (n.binds.none.some((t) => /^判定/.test(t.trim()))) {
+          lazyJudges.push(`${tag}.${id}（${n.binds.none[0]}）`);
+        }
         noneMarked++;
       } else {
         realBound++;
@@ -219,6 +234,18 @@ const md = await readText(mdPath);
     fail('形状绑定', head.join('；'));
   } else {
     ok('形状绑定', `${totalShapes} 个形状全部交代了实现细节（真实绑定 ${realBound} / 明确标注暂未实现 ${noneMarked}）`);
+  }
+  if (diamondNone.length) {
+    fail(
+      '形状绑定',
+      `判定菱形必须绑定判定所在方法；代码确实读不到的，写 none="当前代码暂未实现细节：原因"：${diamondNone.slice(0, 8).join('、')}`
+    );
+  }
+  if (lazyJudges.length) {
+    fail(
+      '形状绑定',
+      `判定节点不能用 none 糊弄，必须绑定判定所在方法：${lazyJudges.slice(0, 8).join('；')}`
+    );
   }
   if (dangling.length) fail('形状绑定', `@bind 指向图里没有的形状：${[...new Set(dangling)].join('、')}`);
   if (missingNotes.length) {
