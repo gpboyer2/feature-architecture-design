@@ -574,7 +574,7 @@ async function main() {
   check('抽屉说明数据已内嵌', flow.html.includes('id="bind-program-flowchart"') && flow.html.includes('"notes"'), '@note 可用于解释每一步');
   check(
     '抽屉解释型文案已内置',
-    flow.html.includes('这段在讲什么') && flow.html.includes('在流程里的位置') && flow.html.includes('起点标记') && flow.html.includes('结束标记'),
+    flow.html.includes('这段在讲什么') && flow.html.includes('起点标记') && flow.html.includes('结束标记'),
     '不是只报“没交代”'
   );
   check(

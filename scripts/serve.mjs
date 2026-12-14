@@ -910,23 +910,6 @@ ${body}
     if (!outs.length && !toEnd) parts.push('之后没有出边，停在这一处');
     return parts.join('；') + '。';
   }
-  /** 上下游两行：上一步从哪来、下一步去哪，条件跟在后面 */
-  function positionRows(prev, next, nameOf){
-    var rows = [];
-    var fromStart = prev.some(function(e){ return e.from === '[*]'; });
-    var toEnd = next.some(function(e){ return e.to === '[*]'; });
-    var ins = prev.filter(function(e){ return e.from !== '[*]'; });
-    var outs = next.filter(function(e){ return e.to !== '[*]'; });
-    if (!ins.length) rows.push('<div class="dw-row"><span class="dw-k">位置</span><span class="dw-v dim">' + (fromStart ? '流程起点（[*] 进入）' : '没有入边') + '</span></div>');
-    else rows.push('<div class="dw-row"><span class="dw-k">上一步</span><span class="dw-v">' + ins.map(function(e){
-      return '<code>' + esc2(nameOf(e.from)) + '</code>' + (e.label ? ' <span class="dw-src">' + esc2(e.label) + '</span>' : '');
-    }).join('<br/>') + '</span></div>');
-    if (!outs.length) rows.push('<div class="dw-row"><span class="dw-k">位置</span><span class="dw-v dim">' + (toEnd ? '流程终态（走到 [*]）' : '没有出边') + '</span></div>');
-    else rows.push('<div class="dw-row"><span class="dw-k">下一步</span><span class="dw-v">' + outs.map(function(e){
-      return (e.label ? '<span class="dw-src">' + esc2(e.label) + '</span> ' : '') + '<code>' + esc2(nameOf(e.to)) + '</code>';
-    }).join('<br/>') + '</span></div>');
-    return rows;
-  }
   function showDrawer(title, html){
     var d = ensureDrawer();
     document.getElementById('fad-drawer-title').textContent = title;
@@ -976,25 +959,10 @@ ${body}
     var endHit = /state-end/.test(gCls) || (mark && mark[2] === 'end');
     if (isState && (startHit || endHit)){
       var isStart = !!startHit;
-      // scope 优先从 mermaid 的复合状态组 id 取，取不到就退回 id 正则的分组名
-      var grp = g.closest && g.closest('g.stateGroup');
-      var scope = (grp && mmdId(grp)) || (mark ? mark[1] : '');
-      var all = gsrc.edges.filter(function(e){
-        if (isStart) return e.from === '[*]' && e.to !== '[*]';
-        return e.to === '[*]' && e.from !== '[*]';
-      });
-      var scoped = all.filter(function(e){ return gsrc.groupOf[isStart ? e.to : e.from] === scope; });
-      var rel = scoped.length ? scoped : all;
       var target = isStart ? '第一个状态' : '最后一个状态';
       var body = '<div class="dw-sec"><h4>' + (isStart ? '起点标记' : '结束标记') + '</h4><div class="dw-node"><b>' +
         (isStart ? '[*] 起点' : '[*] 结束') + '</b><p class="dw-note">这是 mermaid 画出来的' + (isStart ? '起点' : '终态') +
         '圆点，不是业务状态，' + target + '在它旁边。</p></div></div>';
-      if (rel.length){
-        body += '<div class="dw-sec"><h4>在流程里的位置</h4>' + rel.map(function(e){
-          return '<div class="dw-row"><span class="dw-k">' + (isStart ? '指向' : '来自') + '</span><span class="dw-v"><code>' +
-            esc2(nameOf(isStart ? e.to : e.from)) + '</code>' + (e.label ? ' <span class="dw-src">' + esc2(e.label) + '</span>' : '') + '</span></div>';
-        }).join('') + '</div>';
-      }
       showDrawer(isStart ? '起点标记' : '结束标记', body);
       return;
     }
@@ -1016,8 +984,6 @@ ${body}
       next = fe.filter(function(e){ return e.from === id; });
     }
     html.push('<div class="dw-sec"><h4>这段在讲什么</h4><p class="dw-read">' + readAloud(prev, next, nameOf, stepWord, notes[id]) + '</p></div>');
-    var pos = positionRows(prev, next, nameOf);
-    if (pos.length) html.push('<div class="dw-sec"><h4>在流程里的位置</h4>' + pos.join('') + '</div>');
 
     var rows = apiRowHtml(b, ev) + rowHtml('表', b.table) + rowHtml('技术栈', b.stack) + rowHtml('关键函数', b.func);
 
