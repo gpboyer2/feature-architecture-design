@@ -168,7 +168,7 @@ async function main() {
       '',
       '%% 正推产物，代码还没写，没有接口可绑——按规则用 none 登记原因',
       ...['A','B','B1','Z1','C','C1','Z2','D','E','E1','Z3','F'].map(
-        (id) => `%% @bind ${id} none="正推示例，代码未落地"`
+        (id) => `%% @bind ${id} none="当前代码暂未实现细节：正推示例，代码未落地"`
       ),
       '',
       '%% 每个形状都要有一句职责说明，抽屉的第一段就是它',
@@ -207,7 +207,7 @@ async function main() {
       '    同一用户同时只允许一个导出任务，重复提交返回已有任务号。',
       '  end note',
       '',
-      ...['Idle','Running','Done','Failed'].map((id) => `%% @bind ${id} none="正推示例，代码未落地"`),
+      ...['Idle','Running','Done','Failed'].map((id) => `%% @bind ${id} none="当前代码暂未实现细节：正推示例，代码未落地"`),
       '',
       '%% @note Idle "还没有导出任务，等待用户提交"',
       '%% @note Running "任务正在生成文件"',
